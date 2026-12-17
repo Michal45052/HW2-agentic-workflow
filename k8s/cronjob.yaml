@@ -21,6 +21,7 @@ spec:
       template:
         spec:
           restartPolicy: Never
+          enableServiceLinks: false
           containers:
             - name: weekly-run
               image: localhost/restaurant-agent:1.0

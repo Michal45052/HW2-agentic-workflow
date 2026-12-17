@@ -7,6 +7,7 @@
 #   ./k8s/scenario.sh 4    objednávka už odeslaná -> pravidlo zastaví nový běh
 #   ./k8s/scenario.sh restart   smaže pod MCP serveru a ukáže, že data zůstala
 set -euo pipefail
+export MSYS_NO_PATHCONV=1   # Git Bash on Windows: do not rewrite /app/... into C:/Program Files/Git/app/...
 CLUSTER=${CLUSTER:-hw2-restaurant}
 K=(kubectl --context "k3d-$CLUSTER" -n restaurant)
 
@@ -30,9 +31,15 @@ case "${1:-}" in
       echo "==> MCP server zastaven; Job selže (exit 1) a Kubernetes ho zkusí znovu (backoffLimit: 2)"
       name="scenario-3b-$(date +%s)"
       "${K[@]}" create job --from=cronjob/weekly-order "$name"
-      sleep 60; "${K[@]}" get pods -l job-name="$name"; "${K[@]}" logs "job/$name" || true
+      "${K[@]}" wait --for=jsonpath='{.status.failed}'=1 "job/$name" --timeout=180s
+      "${K[@]}" logs "job/$name" || true
+      echo "==> 1. pokus selhal (exit 1). MCP server zpět - Kubernetes Job zopakuje (backoff)"
       "${K[@]}" scale deploy/mcp --replicas=1
-      echo "==> MCP server zpět; další pokus Jobu (backoff) už projde" ;;
+      "${K[@]}" rollout status deploy/mcp --timeout=120s
+      "${K[@]}" wait --for=condition=complete "job/$name" --timeout=600s
+      "${K[@]}" get pods -l job-name="$name"
+      ok_pod=$("${K[@]}" get pods -l job-name="$name" --field-selector=status.phase=Succeeded -o name | head -1)
+      "${K[@]}" logs "$ok_pod" | tail -5 ;;
   4)  echo "==> předpoklad: návrh z kroku 1 schválil šéfkuchař ve webu (http://restaurant.localhost:8088)"
       run_job 4 ;;
   restart)

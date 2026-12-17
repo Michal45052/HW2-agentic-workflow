@@ -28,6 +28,9 @@ spec:
     metadata:
       labels: {app: mcp}
     spec:
+      # Bez automatických proměnných služeb: Service "mcp" by jinak vložila
+      # MCP_PORT=tcp://<ip>:8050 a přepsala naši konfiguraci MCP_PORT=8050.
+      enableServiceLinks: false
       securityContext:
         fsGroup: 10001                 # PVC zapisovatelné pro uživatele 10001
       containers:
@@ -39,6 +42,10 @@ spec:
           env:
             - name: DB_PATH
               value: /data/restaurant.db
+            - name: MCP_HOST
+              value: 0.0.0.0
+            - name: MCP_PORT
+              value: "8050"
           volumeMounts:
             - name: db
               mountPath: /data

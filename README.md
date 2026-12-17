@@ -230,6 +230,24 @@ Manifesty v [k8s/](k8s/): `namespace`, `settings` (ConfigMap bez tajných údaj�
 (PVC + Deployment + Service), `web` (Deployment + Service + Ingress), `cronjob`. Vzor Secretu je v
 [secret.example.yaml](k8s/secret.example.yaml), skutečný Secret vytváří `deploy.sh` z `.env`.
 
+Na Windows spouštěj skripty v Git Bash. `scenario.sh` si sám nastaví `MSYS_NO_PATHCONV=1`,
+aby Git Bash nepřepisoval cesty `/app/...` v `kubectl exec`.
+
+### Ověřeno v k3d (Windows 11, Docker Desktop + WSL2, k3d 5.9, k3s 1.36)
+
+| Test | Výsledek |
+|:--|:--|
+| `deploy.sh`: cluster, 3 image, Secret z `.env`, `apply -k` | OK, pody `mcp` a `web` Running, web přes Ingress vrací HTTP 200 |
+| scénář 1: Job z CronJobu → agent v podu → návrh | OK, 27 řádků, 38 361 Kč, Job `Complete` |
+| schválení šéfkuchařem přes web (Ingress) | OK, objednávka odeslána 4 dodavatelům |
+| `restart`: smazání podu MCP serveru | OK, nový pod vidí stejná data (objednávka zůstala `odesláno`) |
+| scénář 4: nový běh ve stejném týdnu | OK, `STOP: … jen jedna objednávka za týden`, Job `Complete` za 5 s |
+| scénář 3b: MCP server dole (`replicas=0`) | OK, 1. pokus exit 1 (`Error`), po obnovení MCP Kubernetes Job zopakoval → `Completed` |
+
+Chyba nalezená při nasazení: Kubernetes do podů vkládá proměnné služeb (`MCP_PORT=tcp://10.43.x.x:8050`
+za Service `mcp`) a ty přepsaly konfiguraci MCP serveru. Pody proto mají `enableServiceLinks: false`
+a port je v manifestu nastavený výslovně.
+
 ## 8. Testovací scénáře
 
 Lokálně: `uv run python -m scenarios.run_scenario <n>` (běží MCP server). V clusteru:

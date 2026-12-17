@@ -12,6 +12,7 @@ spec:
     metadata:
       labels: {app: web}
     spec:
+      enableServiceLinks: false
       containers:
         - name: web
           image: localhost/restaurant-web:1.0
