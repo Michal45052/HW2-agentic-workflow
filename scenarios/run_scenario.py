@@ -58,8 +58,11 @@ def scenario_1() -> bool:
         o = order_or_none(conn)
         run = dict(conn.execute("SELECT * FROM runs WHERE week = ?", (WEEK,)).fetchone() or {})
         sent = conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0]
+        events = conn.execute("SELECT COUNT(*) FROM run_events WHERE week = ?", (WEEK,)).fetchone()[0]
+        closures = logic.get_closed_days(conn, WEEK)
     results = [
         check("exit code 0", code == 0),
+        check("průběh běhu uložen pro web", events > 5, f"{events} událostí"),
         check("návrh uložen ve stavu draft", bool(o) and o["status"] == "draft"),
         check("běh zaevidován jako done", run.get("status") == "done", run.get("message", "")),
         check("nic se neodeslalo (čeká na šéfkuchaře)", sent == 0),
@@ -68,6 +71,10 @@ def scenario_1() -> bool:
         results.append(check("souhrn cituje zdroje", "[zdroj:" in o["summary"]))
         results.append(check("bez varování o nepokryté potřebě",
                              not any(w.startswith("Chybí řádek") for w in o["warnings"]), "; ".join(o["warnings"])))
+        if WEEK.endswith("-W52"):  # Christmas week: holidays come from the second MCP server (fetch)
+            days = [c["day"][-5:] for c in closures["closed_days"]]
+            results.append(check("svátky z MCP 'fetch' uloženy jako zavírací dny", {"12-24", "12-25", "12-26"} <= set(days),
+                                 f"{days}, otevřeno {closures['open_share_pct']} % běžného prodeje"))
         print(f"  info: {len(o['lines'])} řádků, {o['total_czk']:.0f} Kč, dodavatelé: "
               f"{', '.join(s['supplier'] for s in o['suppliers'])}")
     return all(results)

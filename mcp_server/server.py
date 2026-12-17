@@ -4,9 +4,10 @@ Tools (grouped by who may call them - the agent loads only AGENT_TOOLS):
 
   agent, read     get_menu, get_sales, get_stock, forecast_needs, search_catalog,
                   check_substitute, search_documents, get_chef_feedback, get_order
-  agent, write    draft_order            (saves THE draft of the week, never sends)
-  workflow code   start_run, finish_run  (weekly_run.py - idempotency of the CronJob)
-  human (web UI)  list_orders, approve_order, reject_order, send_order
+  agent, write    set_closed_days        (holidays found via the second MCP server "fetch")
+                  draft_order            (saves THE draft of the week, never sends)
+  workflow code   start_run, finish_run, add_run_events  (weekly_run.py)
+  human (web UI)  list_orders, list_runs, get_run_events, approve_order, reject_order, send_order
   test scenarios  inject_fault
 
 Run:  uv run python -m mcp_server.server        # http://127.0.0.1:8050/mcp
@@ -83,7 +84,9 @@ def get_stock() -> dict[str, Any]:
 
 @mcp.tool(annotations=READ)
 def forecast_needs(week: str, safety_pct: float = 10, new_dish_portions: int = 50) -> dict[str, Any]:
-    """Vypočítá potřebu surovin na týden: průměr prodaných porcí × receptura × (1 + rezerva) − sklad.
+    """Vypočítá potřebu surovin na týden: průměr prodaných porcí × podíl otevřených dnů × receptura × (1 + rezerva) − sklad.
+
+    Zavírací dny týdne (set_closed_days) kód odečte podle toho, kolik se v daný den v týdnu obvykle prodá.
 
     Počítá kód, ne model - výsledek `to_order` je výchozí bod návrhu. Model ho může upravit
     (opravy šéfkuchaře, trvanlivost, balení), ale musí to zdůvodnit.
@@ -149,6 +152,24 @@ def get_order(week: str) -> dict[str, Any]:
 # --- agent: write --------------------------------------------------------------
 
 
+class ClosedDay(BaseModel):
+    """Den, kdy má bistro zavřeno."""
+
+    date: str = Field(description="datum YYYY-MM-DD uvnitř objednávaného týdne")
+    reason: str = Field(description="důvod, např. název státního svátku")
+
+
+@mcp.tool(annotations=WRITE)
+def set_closed_days(week: str, days: list[ClosedDay]) -> dict[str, Any]:
+    """Uloží dny, kdy má bistro v týdnu zavřeno (státní svátky podle směrnice). Prázdný seznam = otevřeno celý týden.
+
+    Volej PŘED forecast_needs: výpočet potřeby pak odečte prodej zavřených dnů.
+    Přepíše dříve uložené zavírací dny týdne. Vrací podíl zavřených dnů na týdenním prodeji.
+    """
+    with tool_call() as conn:
+        return logic.set_closed_days(conn, week, [d.model_dump() for d in days])
+
+
 class OrderLine(BaseModel):
     """Jeden řádek návrhu objednávky."""
 
@@ -193,7 +214,34 @@ def finish_run(week: str, status: str, message: str = "") -> dict[str, Any]:
         return logic.finish_run(conn, week, status, message)
 
 
+class RunEvent(BaseModel):
+    kind: str = Field(description="start/plan/tool/subagent/result/error/info/end")
+    text: str
+    ts: str | None = None
+
+
+@mcp.tool(annotations=WRITE)
+def add_run_events(week: str, events: list[RunEvent]) -> dict[str, Any]:
+    """[workflow] Přidá záznamy o průběhu běhu agenta (zobrazuje je web šéfkuchaři)."""
+    with tool_call() as conn:
+        return logic.add_run_events(conn, week, [e.model_dump() for e in events])
+
+
 # --- human (web UI) ------------------------------------------------------------------
+
+
+@mcp.tool(annotations=READ)
+def list_runs() -> dict[str, Any]:
+    """[web] Přehled týdenních běhů agenta (stav, počet pokusů, počet událostí)."""
+    with tool_call() as conn:
+        return logic.list_runs(conn)
+
+
+@mcp.tool(annotations=READ)
+def get_run_events(week: str, after_id: int = 0) -> dict[str, Any]:
+    """[web] Průběh běhu agenta pro týden: stav běhu a události s id > after_id."""
+    with tool_call() as conn:
+        return logic.get_run_events(conn, week, after_id)
 
 
 @mcp.tool(annotations=READ)

@@ -6,6 +6,8 @@
     LLM_MODEL=openai:<model>                (needs OPENAI_API_KEY)
     LLM_MODEL=litellm:<alias>               (the course's AI gateway from lesson 7,
                                              LITELLM_BASE_URL + LITELLM_API_KEY)
+    LLM_MODEL=local:qwen3:14b               (local model in Ollama on this PC, OpenAI-compatible
+                                             API at LOCAL_LLM_BASE_URL, default http://localhost:11434/v1)
 
 Keys are only ever read from the environment - never written in code.
 """
@@ -29,6 +31,16 @@ def model_name() -> str:
 
 def get_model() -> BaseChatModel:
     name = model_name()
+    if name.startswith("local:"):
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=name.split(":", 1)[1],
+            base_url=os.environ.get("LOCAL_LLM_BASE_URL", "http://localhost:11434/v1"),
+            api_key="ollama",  # Ollama ignores the key; not a secret
+            max_tokens=16000,
+            timeout=900,
+        )
     if name.startswith("litellm:"):
         from langchain_openai import ChatOpenAI
 

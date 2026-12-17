@@ -2,7 +2,8 @@
 
     orchestrator   plans (write_todos), reads the skill, delegates, checks the rules
                    in documents and saves the draft with draft_order
-    skladnik       how much is needed      forecast_needs, get_menu, get_sales, get_stock, get_chef_feedback
+    skladnik       how much is needed      forecast_needs, get_menu, get_sales, get_stock, get_chef_feedback,
+                                           set_closed_days + `fetch` from the SECOND MCP server (public holidays)
     nakupci        from whom and what      search_catalog, check_substitute, search_documents
 
 Why a deep agent (lesson 7) and not one create_agent loop: the job is long
@@ -22,7 +23,12 @@ from pathlib import Path
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
-from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ToolCallLimitMiddleware
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelCallLimitMiddleware,
+    TodoListMiddleware,
+    ToolCallLimitMiddleware,
+)
 from langchain_core.messages import ToolMessage
 from pydantic import BaseModel, Field
 
@@ -31,9 +37,15 @@ from agent.model import get_model
 SKILLS_DIR = Path(__file__).parent / "skills"
 
 ORCHESTRATOR_TOOLS = {"get_chef_feedback", "search_documents", "check_substitute", "draft_order", "get_order"}
-SKLADNIK_TOOLS = {"forecast_needs", "get_menu", "get_sales", "get_stock", "get_chef_feedback"}
+SKLADNIK_TOOLS = {"forecast_needs", "get_menu", "get_sales", "get_stock", "get_chef_feedback", "set_closed_days"}
 NAKUPCI_TOOLS = {"search_catalog", "check_substitute", "search_documents"}
 AGENT_TOOLS = ORCHESTRATOR_TOOLS | SKLADNIK_TOOLS | NAKUPCI_TOOLS
+# Second, existing MCP server (mcp-server-fetch). Optional: without it the run goes on
+# and the agent reports that holidays were not checked.
+FETCH_TOOL = "fetch"
+# Code-side allowlist: the fetch tool may read only the public-holiday API, nothing else
+# (no arbitrary web pages = no prompt injection from the internet, no data leaving the cluster).
+ALLOWED_FETCH_PREFIX = "https://openholidaysapi.org/PublicHolidays?"
 
 # Hard limits - the agent must not run forever (HW core requirement 7).
 MAX_MODEL_CALLS = 40          # orchestrator model calls per run
@@ -79,6 +91,38 @@ class RepeatedCallGuard(AgentMiddleware):
         return self._blocked(request) or await handler(request)
 
 
+class FetchAllowlist(AgentMiddleware):
+    """The fetch tool comes from a generic MCP server that can read any URL.
+    Code restricts it to the holiday API - the model cannot widen that."""
+
+    def _blocked(self, request) -> ToolMessage | None:
+        call = request.tool_call
+        if call["name"] != FETCH_TOOL:
+            return None
+        url = str((call.get("args") or {}).get("url", ""))
+        if url.startswith(ALLOWED_FETCH_PREFIX):
+            return None
+        return ToolMessage(
+            content=f"ZAKÁZÁNO: fetch smí číst jen {ALLOWED_FETCH_PREFIX}... (státní svátky). URL '{url[:100]}' nebyla načtena.",
+            tool_call_id=call["id"], name=call["name"], status="error")
+
+    def wrap_tool_call(self, request, handler):
+        return self._blocked(request) or handler(request)
+
+    async def awrap_tool_call(self, request, handler):
+        return self._blocked(request) or await handler(request)
+
+
+def holidays_url(week: str) -> str:
+    """OpenHolidays API query for Czech public holidays in Mon..Sat of `week`."""
+    from datetime import date, timedelta
+
+    monday = date.fromisocalendar(int(week[:4]), int(week[6:]), 1)
+    saturday = monday + timedelta(days=5)
+    return (f"{ALLOWED_FETCH_PREFIX}countryIsoCode=CZ&languageIsoCode=CS"
+            f"&validFrom={monday.isoformat()}&validTo={saturday.isoformat()}")
+
+
 class RunReport(BaseModel):
     """Structured result of one weekly run (Pydantic, returned as structured_response)."""
 
@@ -117,10 +161,15 @@ Rozpočet: máš nejvýš 40 kroků a search_documents i check_substitute nejvý
 Na konci vrať strukturovaný výsledek (RunReport). Piš česky."""
 
 SKLADNIK_PROMPT = """Jsi skladník Bistra U Lípy. Zjisti potřebu surovin na zadaný týden.
-1. Zavolej forecast_needs(week) - výpočet dělá kód, nepřepočítávej ho.
-2. Zavolej get_chef_feedback a u dotčených surovin navrhni úpravu (např. losos méně, hranolky více).
-3. Podívej se na get_menu kvůli poznámkám k jídlům (novinky, jídla jen některé dny).
-Odpověz tabulkou: ingredient_id | surovina | to_order z výpočtu | doporučené množství | jednotka | důvod úpravy.
+1. Svátky: pokud máš nástroj fetch, načti JEDNOU URL státních svátků ze zadání (JSON z openholidaysapi.org).
+   Ve státní svátek má bistro zavřeno (interní směrnice). Svátky z odpovědi (pole startDate a name[].text)
+   ulož nástrojem set_closed_days(week, days=[{date, reason}]); bez svátků zavolej set_closed_days(week, days=[]).
+   Když fetch chybí nebo selže, set_closed_days nevolej a napiš "svátky neověřeny" do odpovědi.
+2. Zavolej forecast_needs(week) - výpočet dělá kód (i odečet zavřených dnů), nepřepočítávej ho.
+3. Zavolej get_chef_feedback a u dotčených surovin navrhni úpravu (např. losos méně, hranolky více).
+4. Podívej se na get_menu kvůli poznámkám k jídlům (novinky, jídla jen některé dny).
+Odpověz: řádek "Zavřeno: ..." (nebo "Zavřeno: nic" / "svátky neověřeny") a tabulka
+ingredient_id | surovina | to_order z výpočtu | doporučené množství | jednotka | důvod úpravy.
 Uveď jen suroviny s doporučeným množstvím > 0. Odpověď čte jiný agent, ne člověk - buď stručný."""
 
 NAKUPCI_PROMPT = """Jsi nákupčí Bistra U Lípy. Dostaneš seznam surovin a množství.
@@ -139,7 +188,7 @@ def pick(tools: list, names: set[str]) -> list:
 
 
 def build_agent(mcp_tools: list, model=None):
-    """Create the deep agent from tools loaded from the MCP server."""
+    """Create the deep agent from tools loaded from the MCP servers (restaurant + optional fetch)."""
     missing = AGENT_TOOLS - {t.name for t in mcp_tools}
     if missing:
         raise RuntimeError(f"MCP server is missing tools: {sorted(missing)}")
@@ -148,12 +197,17 @@ def build_agent(mcp_tools: list, model=None):
     def sub_limits() -> list:
         return [ModelCallLimitMiddleware(run_limit=SUBAGENT_MAX_MODEL_CALLS, exit_behavior="end"), RepeatedCallGuard()]
 
+    skladnik_limits = sub_limits() + [
+        FetchAllowlist(),
+        ToolCallLimitMiddleware(tool_name=FETCH_TOOL, run_limit=2, exit_behavior="continue"),
+    ]
+
     skladnik = {
         "name": "skladnik",
-        "description": "Zjistí potřebu surovin na týden (výpočet z prodejů, receptur a skladu + opravy šéfkuchaře). Předej mu týden.",
+        "description": "Zjistí státní svátky v týdnu (zavírací dny) a potřebu surovin (výpočet z prodejů, receptur a skladu + opravy šéfkuchaře). Předej mu týden a URL svátků.",
         "system_prompt": SKLADNIK_PROMPT,
-        "tools": pick(mcp_tools, SKLADNIK_TOOLS),
-        "middleware": sub_limits(),
+        "tools": pick(mcp_tools, SKLADNIK_TOOLS | {FETCH_TOOL}),
+        "middleware": skladnik_limits,
     }
     nakupci = {
         "name": "nakupci",
@@ -176,6 +230,8 @@ def build_agent(mcp_tools: list, model=None):
         skills=["/skills/"],
         response_format=RunReport,
         middleware=[
+            # write_todos: deepagents 0.7.5x no longer adds the planning tool by default
+            TodoListMiddleware(),
             ModelCallLimitMiddleware(run_limit=MAX_MODEL_CALLS, exit_behavior="end"),
             ToolCallLimitMiddleware(run_limit=MAX_TOOL_CALLS, exit_behavior="continue"),
             ToolCallLimitMiddleware(tool_name="draft_order", run_limit=MAX_DRAFTS, exit_behavior="continue"),
@@ -190,5 +246,6 @@ def build_agent(mcp_tools: list, model=None):
 def task_message(week: str) -> str:
     return (
         f"Připrav návrh objednávky surovin na týden {week} (pondělí až sobota) a ulož ho nástrojem draft_order. "
-        "Šéfkuchař ho schválí v pondělí ráno."
+        "Šéfkuchař ho schválí v pondělí ráno.\n"
+        f"URL státních svátků pro skladníka: {holidays_url(week)}"
     )

@@ -89,7 +89,7 @@ DAY_SHARE = [0.13, 0.14, 0.15, 0.17, 0.22, 0.19, 0.0]
 
 # next week's menu: (dish_id, note)
 NEXT_MENU = [
-    (1, ""), (2, ""), (3, ""), (4, ""), (5, "jen čt-so"), (6, ""), (7, ""),
+    (1, ""), (2, ""), (3, ""), (4, ""), (5, "jen čt-so|čt,pá,so"), (6, ""), (7, ""),
     (8, "NOVINKA - bez historie prodejů, šéfkuchař odhaduje 50 porcí/týden"),
 ]
 
@@ -168,7 +168,7 @@ SCENARIOS = {
 
 def reset(conn) -> None:
     tables = [
-        "faults", "chef_feedback", "runs", "outbox", "order_lines", "orders", "catalog",
+        "run_events", "closures", "faults", "chef_feedback", "runs", "outbox", "order_lines", "orders", "catalog",
         "suppliers", "menu", "sales", "recipes", "dishes", "stock", "ingredients",
     ]
     for t in tables:
@@ -203,7 +203,9 @@ def seed(conn, today: date, scenario: str = "base") -> dict:
     conn.executemany("INSERT INTO sales VALUES (?,?,?)", sales)
 
     week = db.next_week(today)
-    conn.executemany("INSERT INTO menu VALUES (?,?,?)", [(week, d, n) for d, n in NEXT_MENU])
+    # note "text|days": days = structured serving days the forecast uses
+    conn.executemany("INSERT INTO menu (week, dish_id, note, days) VALUES (?,?,?,?)",
+                     [(week, d, *(n.split("|") + [""])[:2]) for d, n in NEXT_MENU])
     conn.executemany("INSERT INTO suppliers VALUES (?,?,?,?,?,?)", SUPPLIERS)
     conn.executemany(
         "INSERT INTO catalog (id, supplier_id, ingredient_id, product_name, pack_size, price_per_pack) "

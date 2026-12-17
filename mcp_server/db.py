@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS menu (
     week     TEXT NOT NULL,                -- ISO week, e.g. 2026-W52
     dish_id  INTEGER NOT NULL REFERENCES dishes(id),
     note     TEXT NOT NULL DEFAULT '',
+    days     TEXT NOT NULL DEFAULT '',     -- serving days 'čt,pá,so'; '' = every open day
     PRIMARY KEY (week, dish_id)
 );
 
@@ -130,6 +131,24 @@ CREATE TABLE IF NOT EXISTS runs (
     message      TEXT NOT NULL DEFAULT ''
 );
 
+-- Days the bistro is closed in a week (holidays). Proposed by the agent from the
+-- public holiday calendar (fetch MCP) + the internal policy; used by forecast_needs.
+CREATE TABLE IF NOT EXISTS closures (
+    week    TEXT NOT NULL,
+    day     TEXT NOT NULL,                 -- YYYY-MM-DD
+    reason  TEXT NOT NULL,
+    PRIMARY KEY (week, day)
+);
+
+-- Progress of a weekly run (what the agent is doing), shown live in the web UI.
+CREATE TABLE IF NOT EXISTS run_events (
+    id    INTEGER PRIMARY KEY,
+    week  TEXT NOT NULL,
+    ts    TEXT NOT NULL,
+    kind  TEXT NOT NULL,
+    text  TEXT NOT NULL
+);
+
 -- Long-term memory: the chef's corrections of past proposals.
 CREATE TABLE IF NOT EXISTS chef_feedback (
     id             INTEGER PRIMARY KEY,
@@ -173,7 +192,16 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Additive migrations for databases created by an older version (e.g. on the k3d PVC)."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(menu)")}
+    if "days" not in cols:
+        conn.execute("ALTER TABLE menu ADD COLUMN days TEXT NOT NULL DEFAULT ''")
+        conn.commit()
 
 
 def rows(cursor: sqlite3.Cursor) -> list[dict]:

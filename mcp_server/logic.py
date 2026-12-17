@@ -100,7 +100,7 @@ def _require_menu(conn: sqlite3.Connection, week: str) -> None:
 def get_menu(conn: sqlite3.Connection, week: str) -> dict:
     _require_menu(conn, week)
     dishes = db.rows(conn.execute(
-        "SELECT d.id AS dish_id, d.name, m.note FROM menu m JOIN dishes d ON d.id = m.dish_id "
+        "SELECT d.id AS dish_id, d.name, m.note, m.days AS serve_days FROM menu m JOIN dishes d ON d.id = m.dish_id "
         "WHERE m.week = ? ORDER BY d.id", (week,)))
     for dish in dishes:
         dish["ingredients"] = db.rows(conn.execute(
@@ -148,10 +148,72 @@ def get_stock(conn: sqlite3.Connection) -> dict:
     return {"items": items}
 
 
+WEEKDAYS_CS = ["pondělí", "úterý", "středa", "čtvrtek", "pátek", "sobota", "neděle"]
+WEEKDAY_ABBR = ["po", "út", "st", "čt", "pá", "so", "ne"]
+OPEN_WEEKDAYS = {0, 1, 2, 3, 4, 5}  # Mon..Sat, Sunday always closed
+
+
+def parse_days(text: str) -> set[int]:
+    """'čt,pá,so' -> {3, 4, 5}; '' -> every open weekday."""
+    days = {WEEKDAY_ABBR.index(t.strip()) for t in (text or "").split(",") if t.strip() in WEEKDAY_ABBR}
+    return days or set(OPEN_WEEKDAYS)
+
+
+def weekday_shares(conn: sqlite3.Connection) -> list[float]:
+    """Share of weekly portions sold on each weekday (Mon..Sun), from the sales history."""
+    totals = [0] * 7
+    for r in conn.execute("SELECT sale_date, SUM(portions) AS p FROM sales GROUP BY sale_date"):
+        totals[date.fromisoformat(r["sale_date"]).weekday()] += r["p"]
+    s = sum(totals)
+    return [t / s if s else 1 / 6 for t in totals]
+
+
+def set_closed_days(conn: sqlite3.Connection, week: str, days: list[dict]) -> dict:
+    """Record the days the bistro is closed in `week` (replaces earlier closures of the week)."""
+    _require_menu(conn, week)
+    monday = db.week_monday(week)
+    valid = {(monday + timedelta(days=i)).isoformat() for i in range(7)}
+    rows = []
+    for d in days:
+        day = str(d.get("date", "")).strip()
+        if day not in valid:
+            raise ToolFailure(f"Datum '{day}' nepatří do týdne {week} ({monday.isoformat()} .. {(monday + timedelta(days=6)).isoformat()}).")
+        rows.append((week, day, str(d.get("reason", "")).strip()[:200] or "zavřeno"))
+    order = _order_row(conn, week)
+    if order and order["status"] in ("approved", "sent"):
+        raise ToolFailure(f"Objednávka {week} je už '{order['status']}', zavírací dny nelze měnit.")
+    conn.execute("DELETE FROM closures WHERE week = ?", (week,))
+    conn.executemany("INSERT INTO closures VALUES (?,?,?)", rows)
+    conn.commit()
+    return get_closed_days(conn, week)
+
+
+def get_closed_days(conn: sqlite3.Connection, week: str) -> dict:
+    shares = weekday_shares(conn)
+    days = db.rows(conn.execute("SELECT day, reason FROM closures WHERE week = ? ORDER BY day", (week,)))
+    for d in days:
+        wd = date.fromisoformat(d["day"]).weekday()
+        d["weekday"] = WEEKDAYS_CS[wd]
+        d["share_of_week_pct"] = round(100 * shares[wd], 1)
+    closed = round(sum(d["share_of_week_pct"] for d in days), 1)
+    return {"week": week, "closed_days": days, "closed_share_pct": closed, "open_share_pct": round(100 - closed, 1)}
+
+
 def forecast_needs(conn: sqlite3.Connection, week: str, safety_pct: float = 10, new_dish_portions: int = 50) -> dict:
-    """Deterministic need per ingredient for `week`: avg weekly portions x recipe x (1+safety) - stock."""
+    """Deterministic need per ingredient for `week`:
+    avg weekly portions x (share of the dish's serving days that are open) x recipe x (1+safety) - stock."""
     _require_menu(conn, week)
     safety_pct = max(0.0, min(float(safety_pct), 50.0))
+    closures = get_closed_days(conn, week)
+    shares = weekday_shares(conn)
+    closed_wd = {date.fromisoformat(c["day"]).weekday() for c in closures["closed_days"]}
+
+    def open_factor(serve_days: str) -> float:
+        """Share of the dish's usual sales that falls on days the bistro is open this week."""
+        serve = parse_days(serve_days)
+        total = sum(shares[d] for d in serve)
+        return sum(shares[d] for d in serve if d not in closed_wd) / total if total else 0.0
+
     sales = {d["dish_id"]: d["avg_per_week"] for d in get_sales(conn, 4)["dishes"]}
     menu = get_menu(conn, week)["dishes"]
     stock = {r["ingredient_id"]: r["quantity"] for r in get_stock(conn)["items"]}
@@ -163,6 +225,11 @@ def forecast_needs(conn: sqlite3.Connection, week: str, safety_pct: float = 10, 
         if portions is None:
             portions = new_dish_portions
             notes.append(f"'{dish['name']}' nemá historii prodejů - počítám s {new_dish_portions} porcemi/týden.")
+        factor = open_factor(dish.get("serve_days", ""))
+        if factor < 1:
+            notes.append(f"'{dish['name']}': {round(100 * factor)} % běžných porcí (zavřené dny"
+                         f"{', podává se jen ' + dish['serve_days'] if dish.get('serve_days') else ''}).")
+        portions *= factor
         for ing in dish["ingredients"]:
             n = need.setdefault(ing["ingredient_id"], {
                 "ingredient_id": ing["ingredient_id"], "name": ing["name"], "unit": ing["unit"],
@@ -179,9 +246,14 @@ def forecast_needs(conn: sqlite3.Connection, week: str, safety_pct: float = 10, 
         n["to_order"] = round(max(0.0, required - on_hand), 2)
         items.append(n)
     items.sort(key=lambda x: (-x["to_order"], x["name"]))
+    if closures["closed_days"]:
+        days = ", ".join(f"{d['day']} ({d['reason']})" for d in closures["closed_days"])
+        notes.append(f"Zavřeno: {days} -> celkem {closures['open_share_pct']} % běžného týdenního prodeje; "
+                     "jídla podávaná jen v zavřené dny se nepočítají.")
     return {
         "week": week, "safety_pct": safety_pct,
-        "method": "průměr porcí za 4 týdny × receptura × (1 + rezerva) − sklad",
+        "method": "průměr porcí za 4 týdny × podíl otevřených dnů podávání jídla × receptura × (1 + rezerva) − sklad",
+        "closed_days": closures["closed_days"], "open_share_pct": closures["open_share_pct"],
         "notes": notes,
         "items": items,
     }
@@ -263,6 +335,7 @@ def get_order(conn: sqlite3.Connection, week: str) -> dict:
     result["lines"] = lines
     result["suppliers"] = list(by_supplier.values())
     result["total_czk"] = round(sum(s["total_czk"] for s in by_supplier.values()), 2)
+    result["closures"] = get_closed_days(conn, week)["closed_days"]
     return result
 
 
@@ -482,3 +555,34 @@ def finish_run(conn: sqlite3.Connection, week: str, status: str, message: str = 
     conn.execute("UPDATE runs SET status=?, finished_at=?, message=? WHERE week=?", (status, _now(), message[:2000], week))
     conn.commit()
     return {"week": week, "status": status}
+
+
+# Run progress (written by weekly_run.py, read by the web) -------------------------
+
+EVENT_KINDS = {"start", "plan", "tool", "subagent", "result", "error", "info", "end"}
+
+
+def add_run_events(conn: sqlite3.Connection, week: str, events: list[dict]) -> dict:
+    db.validate_week(week)
+    rows = []
+    for e in events[:200]:
+        kind = str(e.get("kind", "info"))
+        rows.append((week, str(e.get("ts") or _now()), kind if kind in EVENT_KINDS else "info", str(e.get("text", ""))[:1000]))
+    conn.executemany("INSERT INTO run_events (week, ts, kind, text) VALUES (?,?,?,?)", rows)
+    conn.commit()
+    return {"week": week, "added": len(rows)}
+
+
+def get_run_events(conn: sqlite3.Connection, week: str, after_id: int = 0) -> dict:
+    db.validate_week(week)
+    run = conn.execute("SELECT status, attempts, started_at, finished_at, message FROM runs WHERE week = ?", (week,)).fetchone()
+    events = db.rows(conn.execute(
+        "SELECT id, ts, kind, text FROM run_events WHERE week = ? AND id > ? ORDER BY id LIMIT 500", (week, int(after_id))))
+    return {"week": week, "run": dict(run) if run else None, "events": events}
+
+
+def list_runs(conn: sqlite3.Connection) -> dict:
+    return {"runs": db.rows(conn.execute(
+        "SELECT r.week, r.status, r.attempts, r.started_at, r.finished_at, r.message, "
+        "(SELECT COUNT(*) FROM run_events e WHERE e.week = r.week) AS events "
+        "FROM runs r ORDER BY r.week DESC"))}

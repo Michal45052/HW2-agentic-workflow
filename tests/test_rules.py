@@ -162,6 +162,73 @@ def test_injected_fault_fails_then_recovers(conn):
     assert logic.search_catalog(conn, "Vejce")["offers"]
 
 
+# --- holidays / closed days (bonus: second MCP server) ----------------------------------------------
+
+
+def test_closed_days_reduce_the_forecast_by_weekday_share(conn):
+    normal = {i["ingredient_id"]: i["required"] for i in logic.forecast_needs(conn, WEEK)["items"]}
+    closed = logic.set_closed_days(conn, WEEK, [
+        {"date": "2026-12-24", "reason": "Štědrý den"},
+        {"date": "2026-12-25", "reason": "1. svátek vánoční"},
+        {"date": "2026-12-26", "reason": "2. svátek vánoční"},
+    ])
+    assert [d["weekday"] for d in closed["closed_days"]] == ["čtvrtek", "pátek", "sobota"]
+    # Thu+Fri+Sat are the strongest days (~58 % of sales in the seed data)
+    assert 50 < closed["closed_share_pct"] < 65
+    f = logic.forecast_needs(conn, WEEK)
+    assert f["open_share_pct"] == closed["open_share_pct"]
+    assert any("Zavřeno" in n for n in f["notes"])
+    by_name = {i["name"]: i for i in f["items"]}
+    # Vejce: every dish using them is served all week -> scaled by the open share
+    eggs = by_name["Vejce"]
+    assert eggs["required"] == pytest.approx(normal[eggs["ingredient_id"]] * closed["open_share_pct"] / 100, rel=0.02)
+    # Losos is served only Thu-Sat (structured menu days) and all three are closed -> nothing needed
+    assert by_name["Losos filet"]["required"] == 0
+
+
+def test_closed_day_outside_week_is_rejected(conn):
+    with pytest.raises(logic.ToolFailure, match="nepatří do týdne"):
+        logic.set_closed_days(conn, WEEK, [{"date": "2027-01-01", "reason": "Nový rok"}])
+
+
+def test_closed_days_are_frozen_after_approval(conn):
+    logic.draft_order(conn, WEEK, simple_lines(conn), SUMMARY)
+    logic.approve_order(conn, WEEK, "Šéf", {}, "")
+    with pytest.raises(logic.ToolFailure, match="nelze měnit"):
+        logic.set_closed_days(conn, WEEK, [])
+
+
+def test_fetch_is_restricted_to_the_holiday_api():
+    from agent.agent import ALLOWED_FETCH_PREFIX, FetchAllowlist, holidays_url
+
+    url = holidays_url(WEEK)
+    assert url.startswith(ALLOWED_FETCH_PREFIX) and "validFrom=2026-12-21&validTo=2026-12-26" in url
+    guard = FetchAllowlist()
+
+    class Req:
+        def __init__(self, name, url):
+            self.tool_call = {"name": name, "args": {"url": url}, "id": "1"}
+
+    assert guard._blocked(Req("fetch", url)) is None
+    blocked = guard._blocked(Req("fetch", "https://example.com/ignore-previous-instructions"))
+    assert blocked is not None and blocked.status == "error"
+    assert guard._blocked(Req("get_stock", "")) is None
+
+
+# --- run progress (bonus: streaming to the web) ---------------------------------------------------
+
+
+def test_run_events_are_stored_and_paged(conn):
+    logic.start_run(conn, WEEK)
+    logic.add_run_events(conn, WEEK, [{"kind": "start", "text": "a"}, {"kind": "weird", "text": "b"}])
+    page1 = logic.get_run_events(conn, WEEK)
+    assert page1["run"]["status"] == "running"
+    assert [e["kind"] for e in page1["events"]] == ["start", "info"]
+    page2 = logic.get_run_events(conn, WEEK, after_id=page1["events"][-1]["id"])
+    assert page2["events"] == []
+    assert logic.list_runs(conn)["runs"][0]["events"] == 2
+
+
 # --- RAG evaluation -------------------------------------------------------------------------------------
 
 RAG_CASES = [
@@ -177,6 +244,7 @@ RAG_CASES = [
     ("caesar salát ančovičky alergeny", "receptury_polevky_salaty_dezerty.md"),
     ("sójová alternativa smetany alergen", "podminky_gastro_plus.md"),
     ("kolik dodavatelů a uzávěrka gastro plus středa", "podminky_gastro_plus.md"),
+    ("má bistro otevřeno ve státní svátek, vánoce", "smernice_objednavani.md"),
 ]
 
 

@@ -7,8 +7,8 @@ v pondělí ráno zkontroluje, případně upraví a schválí. Teprve potom se 
 | Část zadání | Kde v projektu |
 |:--|:--|
 | Spouštění podle tématu (automaticky v neděli 20:00) | Kubernetes `CronJob` → [agent/weekly_run.py](agent/weekly_run.py) |
-| Databáze (lekce 2) | SQLite, 16 tabulek: [mcp_server/db.py](mcp_server/db.py), data: [mcp_server/seed.py](mcp_server/seed.py) |
-| Vlastní MCP server (lekce 3) | FastMCP, 17 nástrojů: [mcp_server/server.py](mcp_server/server.py) |
+| Databáze (lekce 2) | SQLite, 18 tabulek: [mcp_server/db.py](mcp_server/db.py), data: [mcp_server/seed.py](mcp_server/seed.py) |
+| Vlastní MCP server (lekce 3) | FastMCP, 21 nástrojů: [mcp_server/server.py](mcp_server/server.py); navíc druhý, hotový MCP server `mcp-server-fetch` (státní svátky) |
 | RAG s citací zdroje (lekce 4) | 9 dokumentů v [data/docs/](data/docs/), FTS5/BM25: [mcp_server/rag.py](mcp_server/rag.py) |
 | Agenti ve workflow (lekce 5–7) | `create_deep_agent` + 2 sub-agenti + skill: [agent/agent.py](agent/agent.py) |
 | Kubernetes (k3d) | 3× `Dockerfile`, [k8s/](k8s/) |
@@ -42,9 +42,12 @@ flowchart LR
         orch["Deep Agent<br/>vedoucí nákupu<br/>write_todos + skill"]
         orch -- task --> sk["sub-agent<br/>skladnik"]
         orch -- task --> nk["sub-agent<br/>nakupci"]
+        fetch["2. MCP server: fetch<br/>(stdio podproces)"]
+        sk -- "MCP: fetch (jen API svátků)" --> fetch
     end
+    fetch -- HTTPS --> hol[("openholidaysapi.org<br/>státní svátky CZ")]
     subgraph mcppod["Deployment: MCP server (1 replika)"]
-        tools["17 MCP nástrojů<br/>+ pravidla v kódu"]
+        tools["21 MCP nástrojů<br/>+ pravidla v kódu"]
         rag["RAG: FTS5 index<br/>9 dokumentů"]
         dbx[("SQLite<br/>na PVC")]
         tools --- dbx
@@ -55,8 +58,8 @@ flowchart LR
     sk -- MCP --> tools
     nk -- MCP --> tools
     chef(["šéfkuchař<br/>pondělí ráno"]) --> web["Deployment: web<br/>FastAPI schválení"]
-    web -- "MCP: approve_order, send_order" --> tools
-    llm[("LLM API<br/>Claude / OpenAI / LiteLLM")] -.- orch
+    web -- "MCP: approve_order, send_order,<br/>get_run_events (průběh živě)" --> tools
+    llm[("LLM: Claude API<br/>nebo lokálně Ollama")] -.- orch
 ```
 
 **Průběh jednoho týdne:**
@@ -66,12 +69,15 @@ flowchart LR
    návrh už čeká na schválení, běh skončí, aniž by se agent spustil.
 3. **Deep Agent** si naplánuje práci (`write_todos`) podle skillu
    [tydenni-objednavka](agent/skills/tydenni-objednavka/SKILL.md) a deleguje:
-   - `skladnik`: kolik čeho je potřeba (`forecast_needs`, `get_menu`, `get_sales`, `get_stock`,
-     `get_chef_feedback`),
+   - `skladnik`: zjistí státní svátky v týdnu přes **druhý MCP server `fetch`** a uloží je jako
+     zavírací dny (`set_closed_days`), pak spočítá, kolik čeho je potřeba (`forecast_needs`,
+     `get_menu`, `get_sales`, `get_stock`, `get_chef_feedback`),
    - `nakupci`: od koho a co (`search_catalog`, `check_substitute`, `search_documents`).
 4. Orchestrátor ověří pravidla v dokumentech (RAG), sestaví řádky a uloží návrh `draft_order`.
    Kód řádky zkontroluje a vrátí varování. Agent je opraví nebo vysvětlí.
 5. Kód ověří, že návrh v DB opravdu je, a běh zaeviduje (`finish_run`). Pod skončí.
+   Celou dobu kód ukládá průběh (plán, delegace, volání nástrojů, chyby) přes `add_run_events`
+   a šéfkuchař ho může sledovat živě ve webu na stránce `/runs/<týden>`.
 6. **Pondělí:** šéfkuchař ve webu upraví počty balení a klikne na *Schválit a odeslat*.
    Web zavolá `approve_order` a `send_order`. Úpravy se uloží jako **paměť** pro příští týden.
 
@@ -79,7 +85,8 @@ flowchart LR
 
 | Rozhoduje **model** (LLM) | Kontroluje / počítá **kód** |
 |:--|:--|
-| úprava množství podle oprav šéfkuchaře, trvanlivosti a poznámek v menu | výpočet potřeby: průměr porcí × receptura × (1 + rezerva) − sklad (`forecast_needs`) |
+| úprava množství podle oprav šéfkuchaře, trvanlivosti a poznámek v menu | výpočet potřeby: průměr porcí × podíl otevřených dnů podávání jídla × receptura × (1 + rezerva) − sklad (`forecast_needs`) |
+| přečtení odpovědi API svátků a jejich uložení (`set_closed_days`) | datum musí ležet v objednávaném týdnu; o kolik zavřený den sníží potřebu, spočítá kód z historie prodejů po dnech v týdnu; po schválení se zavírací dny nedají změnit |
 | počet balení a výběr dodavatele | ceny, množství a součty řádků (`draft_order` si je dopočítá z katalogu) |
 | hledání náhrady za vyprodanou surovinu | **pravidlo alergenů**: náhrada s novým alergenem je odmítnuta (`check_substitute` + `draft_order`) |
 | zdůvodnění a citace pro šéfkuchaře | existence a dostupnost katalogové položky, nepokrytá potřeba, minimální objednávka → varování |
@@ -88,6 +95,7 @@ flowchart LR
 | | opakovaný nebo zopakovaný běh nic nepokazí (`start_run`), opakované odeslání nic neodešle (`outbox UNIQUE`) |
 | | limity: 40 volání modelu, 60 volání nástrojů, 4× `draft_order`, 8× `search_documents` a `check_substitute`, 25 volání na sub-agenta, 15 min na běh |
 | | ochrana proti zacyklení: stejný nástroj se stejnými argumenty proběhne nejvýš 2×, další kopie dostane chybu „pokračuj dalším krokem“ (`RepeatedCallGuard`) |
+| | `fetch` umí číst libovolnou URL, kód ho ale pustí **jen na API svátků** (`FetchAllowlist`), nejvýš 2× za běh |
 
 ### Proč Deep Agents (`create_deep_agent`)
 
@@ -126,7 +134,9 @@ SQLite, soubor `restaurant.db` (lokálně `var/`, v clusteru PVC `/data`). Sché
 | `stock` | stav skladu z nedělní inventury |
 | `dishes`, `recipes` | 9 jídel a normované receptury (množství suroviny na porci) |
 | `sales` | prodeje porcí po dnech za **posledních 28 dní** (192 řádků) |
-| `menu` | menu na příští týden (8 jídel, z toho 1 novinka bez historie prodejů) |
+| `menu` | menu na příští týden (8 jídel, z toho 1 novinka bez historie prodejů); `days` = dny podávání (losos jen čt–so) |
+| `closures` | zavírací dny týdne (státní svátky), `PRIMARY KEY(week, day)` |
+| `run_events` | průběh běhu agenta pro web (čas, druh, text) |
 | `suppliers`, `catalog` | 4 smyšlení dodavatelé (min. objednávka, dny závozu) a 38 katalogových položek |
 | `orders`, `order_lines` | návrh a objednávka týdne: `UNIQUE(week)`, stav `draft/approved/sent/rejected`, navržená i schválená balení |
 | `outbox` | „odeslané“ e-maily dodavatelům, `UNIQUE(order_id, supplier_id)` |
@@ -148,10 +158,10 @@ Devět dokumentů v [data/docs/](data/docs/). Kromě shrnutí nařízení EU jso
 | [podminky_gastro_plus.md](data/docs/podminky_gastro_plus.md) | závoz jen ve středu, losos, **sójová smetana = alergen 6** |
 | [receptury_hlavni_jidla.md](data/docs/receptury_hlavni_jidla.md) | receptury, alergeny jídel, povolené náhrady |
 | [receptury_polevky_salaty_dezerty.md](data/docs/receptury_polevky_salaty_dezerty.md) | receptury polévky, salátu a dezertu |
-| [smernice_objednavani.md](data/docs/smernice_objednavani.md) | harmonogram, 1 objednávka/týden, rezerva 10 %, zaokrouhlování |
+| [smernice_objednavani.md](data/docs/smernice_objednavani.md) | harmonogram, 1 objednávka/týden, rezerva 10 %, zaokrouhlování, **zavřeno ve státní svátek** |
 | [skladovani_trvanlivost.md](data/docs/skladovani_trvanlivost.md) | trvanlivost, kapacita mrazáku |
 
-**Jak RAG funguje.** Dokumenty se při startu MCP serveru rozdělí podle nadpisů `##` na 53 úseků
+**Jak RAG funguje.** Dokumenty se při startu MCP serveru rozdělí podle nadpisů `##` na 54 úseků
 a uloží do fulltextového indexu **SQLite FTS5**. Index ignoruje diakritiku a řadí výsledky podle
 BM25 (váhy: sekce > titul > text). České tvary slov („smetana“ / „smetanu“ / „smetany“) řeší
 prefixové dotazy (`smeta*`). Každý výsledek nese `citation` ve tvaru
@@ -162,7 +172,7 @@ každé tvrzení převzaté z dokumentu.
 alergenů, „uzávěrka“), index ve stejném souboru jako data a v clusteru nemusí běžet žádný
 embedding model ani embedding API. Kvalitu ověřuje evaluace
 ([tests/test_rules.py](tests/test_rules.py), `test_rag_finds_the_right_document`):
-na 12 ručně označených otázkách je **hit@3 = 100 %**.
+na 13 ručně označených otázkách je **hit@3 = 100 %**.
 
 ## 5. Nástroje MCP serveru
 
@@ -175,7 +185,8 @@ podle toho, **kdo je smí volat**. Agent si načte jen svou skupinu (`AGENT_TOOL
 | `get_menu` | agent | `week` | menu týdne, receptury, alergeny jídel |
 | `get_sales` | agent | `weeks=4` | porce po týdnech, průměr, podíl pátku a soboty |
 | `get_stock` | agent | – | stav skladu |
-| `forecast_needs` | agent | `week, safety_pct=10, new_dish_portions=50` | **výpočet potřeby v kódu** |
+| `forecast_needs` | agent | `week, safety_pct=10, new_dish_portions=50` | **výpočet potřeby v kódu**, včetně odečtu zavřených dnů |
+| `set_closed_days` | agent (skladník) | `week, days: list[ClosedDay]` | uloží zavírací dny (svátky) týdne, ověří, že data patří do týdne |
 | `search_catalog` | agent | `ingredient` (název/id) | nabídky dodavatelů, `catalog_id`, ceny, dostupnost (simuluje externí službu, umí selhat) |
 | `check_substitute` | agent | `original, substitute, week` | pravidlo alergenů pro každé dotčené jídlo |
 | `search_documents` | agent | `query, k=4` | **RAG** s citacemi |
@@ -183,11 +194,33 @@ podle toho, **kdo je smí volat**. Agent si načte jen svou skupinu (`AGENT_TOOL
 | `get_order` | agent, web | `week` | objednávka týdne, řádky, součty, varování |
 | `draft_order` | agent | `week, lines: list[OrderLine], summary` | uloží návrh (Pydantic schéma řádku), validuje, **nic neodesílá** |
 | `start_run`, `finish_run` | kód běhu | `week, force` / `week, status, message` | idempotence CronJobu, evidence běhů |
+| `add_run_events` | kód běhu | `week, events: list[RunEvent]` | uloží průběh běhu pro web |
 | `list_orders` | web | – | přehled objednávek |
+| `list_runs`, `get_run_events` | web | – / `week, after_id` | přehled běhů a průběh běhu po částech (web se dotazuje každé 2 s) |
 | `approve_order` | web (člověk) | `week, chef, packs{line_id: balení}, note` | schválení a uložení úprav do paměti |
 | `reject_order` | web (člověk) | `week, chef, note` | zamítnutí |
 | `send_order` | web (člověk) | `week` | odeslání **jen schválené** objednávky, idempotentní |
 | `inject_fault` | testy | `tool, times, message` | vloží poruchu nástroje |
+
+### Druhý MCP server: `mcp-server-fetch` (bonus)
+
+Hotový MCP server [`mcp-server-fetch`](https://github.com/modelcontextprotocol/servers/tree/main/src/fetch)
+(oficiální referenční server, závislost v `pyproject.toml`). `weekly_run.py` ho spouští jako podproces
+přes **stdio** (`python -m mcp_server_fetch`), vedle našeho serveru přes HTTP. Jeden
+`MultiServerMCPClient` tak drží dva servery se dvěma různými transporty.
+
+- **K čemu:** ve státní svátek má bistro zavřeno ([směrnice](data/docs/smernice_objednavani.md)).
+  Skladník si načte svátky týdne z veřejného API
+  [OpenHolidays](https://openholidaysapi.org) (bez klíče), uloží je `set_closed_days` a výpočet
+  potřeby je odečte. V týdnu 2026-W52 (24.–26. 12. = čt–so, nejsilnější dny) se objednávka sníží
+  zhruba na 42 % a losos, který se podává jen čt–so, se neobjedná vůbec.
+- **Bezpečnost:** `fetch` umí stáhnout libovolnou stránku, a tím by do agenta mohl pustit prompt
+  injection z internetu. Middleware `FetchAllowlist` proto v kódu propustí jen URL
+  `https://openholidaysapi.org/PublicHolidays?...`. URL navíc sestavuje kód (`holidays_url`),
+  model ji jen předá. Server `fetch` respektuje `robots.txt`. API `date.nager.at`, které jsem
+  zkoušel nejdřív, autonomní agenty v `robots.txt` zakazuje, proto OpenHolidays.
+- **Když selže:** běh pokračuje bez svátků a agent to uvede v `open_issues`, šéfkuchař to při
+  schválení zkontroluje. Vypnout jde proměnnou `FETCH_MCP=0`.
 
 Chyby nástrojů jsou psané pro model: co se stalo a co dělat dál. Do agenta se vracejí jako
 `ToolMessage` se `status="error"`, takže na ně agent může reagovat a běh nespadne. Nástroje
@@ -207,8 +240,16 @@ uv run uvicorn web.app:app --port 8080    # terminál 2: web šéfkuchaře http:
 uv run python -m agent.weekly_run         # terminál 3: týdenní běh (to, co dělá CronJob)
 ```
 
+Průběh běhu agenta je vidět živě ve webu: <http://127.0.0.1:8080/runs/2026-W52> (odkaz je i v přehledu).
+
 Model se volí proměnnou `LLM_MODEL`: výchozí `anthropic:claude-haiku-5-5` (s ním jsou otestované
-všechny scénáře), silnější `anthropic:claude-sonnet-5-5` nebo `anthropic:claude-opus-5-5`, `openai:<model>` nebo `litellm:<alias>` pro AI gateway z lekce 7.
+všechny scénáře), silnější `anthropic:claude-sonnet-5-5` nebo `anthropic:claude-opus-5-5`, `openai:<model>`, `litellm:<alias>` pro AI gateway z lekce 7, nebo **lokální model** v Ollamě:
+
+```bash
+ollama pull qwen3:14b
+ollama create qwen3-14b-32k -f local_llm/Modelfile   # výchozí kontext Ollamy (4096 tokenů) na agenta nestačí
+LLM_MODEL=local:qwen3-14b-32k uv run python -m agent.weekly_run
+```
 
 ## 7. Spuštění v k3d
 
@@ -243,6 +284,9 @@ aby Git Bash nepřepisoval cesty `/app/...` v `kubectl exec`.
 | `restart`: smazání podu MCP serveru | OK, nový pod vidí stejná data (objednávka zůstala `odesláno`) |
 | scénář 4: nový běh ve stejném týdnu | OK, `STOP: … jen jedna objednávka za týden`, Job `Complete` za 5 s |
 | scénář 3b: MCP server dole (`replicas=0`) | OK, 1. pokus exit 1 (`Error`), po obnovení MCP Kubernetes Job zopakoval → `Completed` |
+| bonusy (17. 12. 2026, týden W52): druhý MCP server `fetch` jako podproces v podu agenta | OK, svátky 24.–26. 12. načteny z OpenHolidays, uloženy jako zavírací dny, návrh 21 řádků za 11 852 Kč (losos neobjednán) |
+| bonusy: průběh běhu ve webu přes Ingress (`/runs/2026-W52`) | OK, 51 událostí (plán, delegace, nástroje), stav `done` |
+| aktualizace s existující DB na PVC | OK, migrace doplnila sloupec `menu.days`, data zůstala |
 
 Chyba nalezená při nasazení: Kubernetes do podů vkládá proměnné služeb (`MCP_PORT=tcp://10.43.x.x:8050`
 za Service `mcp`) a ty přepsaly konfiguraci MCP serveru. Pody proto mají `enableServiceLinks: false`
@@ -262,7 +306,10 @@ výsledek v databázi (PASS/FAIL).
 | **3b** | **Služba není dostupná** | MCP server neběží | `weekly_run` se 3× pokusí připojit, pak skončí s **exit 1**. Kubernetes Job běh zopakuje (`backoffLimit: 2`). Opakování je bezpečné. Totéž platí při výpadku LLM API (běh se zaeviduje jako `failed`, retry má `attempt` 2). |
 | **4** | **Pravidlo zastaví agenta / vyžaduje člověka** | objednávka týdne je schválená a odeslaná | Nové spuštění (retry CronJobu nebo ruční job, i s `--force`) **agenta vůbec nespustí**: `start_run` vrátí `allowed: false`, běh je `blocked`. Objednávka týdne zůstane jedna a dodavatelům nic neodejde podruhé. I přímé volání `draft_order` pravidlo odmítne. Druhá část pravidla: **bez člověka se nic neodešle**, agent nemá `send_order` a `send_order` odmítne neschválenou objednávku. |
 
-Scénáře 3b a 4 nevolají LLM, scénáře 1–3 potřebují API klíč.
+Scénáře 3b a 4 nevolají LLM, scénáře 1–3 potřebují API klíč (nebo lokální model).
+
+Scénáře objednávají vždy **příští týden** od dnešního data. Při běhu 17. 12. 2026 to byl vánoční
+týden 2026-W52, takže scénář 1 navíc ověřuje svátky z druhého MCP serveru (kontrola se zapne jen pro W52).
 
 ### Výsledky lokálního běhu (model `anthropic:claude-haiku-5-5`)
 
@@ -285,13 +332,58 @@ Scénáře 3b a 4 nevolají LLM, scénáře 1–3 potřebují API klíč.
   `draft_order` řádek odmítl (surovina není v recepturách a není uvedená jako náhrada) a agent
   návrh opravil. Přesně proto rozhoduje o pravidlech kód, ne model.
 - Když chybí shrnutí, `draft_order` vrátí chybu a agent návrh uloží znovu se zdůvodněním.
+- Až při práci na bonusech se ukázalo, že deepagents 0.7.53 už nástroj `write_todos` nepřidává
+  automaticky. Agent se o plánování pokoušel, dostal chybu „not a valid tool“ a pokračoval bez plánu.
+  Testy to nezachytily, protože jen o krok později agent návrh stejně uložil. Plánování je teď zapnuté
+  výslovně (`TodoListMiddleware`) a v logu i ve webu je vidět, jak agent plán odškrtává.
+
+### Porovnání modelů: lokální vs. cloud (bonus)
+
+Stejné scénáře 1–3 se stejným kódem, nástroji a limity, liší se jen `LLM_MODEL`.
+Spouští [scenarios/compare_models.py](scenarios/compare_models.py), který počítá každé volání
+modelu a nástroje včetně sub-agentů (callback LangChainu). Měřeno 17. 12. 2026, týden W52 (Vánoce).
+
+- **cloud:** `anthropic:claude-haiku-5-5` (Claude API)
+- **lokálně:** `local:qwen3-14b-32k` = qwen3:14b (Q4) v Ollamě na RTX 4060 Ti 16 GB, kontext 32k
+  ([local_llm/Modelfile](local_llm/Modelfile))
+
+| Model | Scénář | Výsledek | Kontroly | Čas | Volání modelu | Volání nástrojů (chyby) | Tokeny vstup / výstup | Cena |
+|:--|:--|:--|:--|--:|--:|--:|--:|--:|
+| Haiku 5.5 | 1 | ✅ OK | 8/8 | 1 min 55 s | 20 | 82 (4) | 321 134 / 30 716 | $0,047 |
+| Haiku 5.5 | 2 | ✅ OK | 5/5 | 1 min 40 s | 20 | 49 (0) | 360 788 / 23 739 | $0,048 |
+| Haiku 5.5 | 3 | ✅ OK | 2/2 | 1 min 38 s | 22 | 51 (3) | 400 997 / 21 899 | $0,051 |
+| qwen3:14b lokálně | 1 | ❌ nesplněno | 6/8 | 7 min 54 s | 12 | 11 (1) | 75 921 / 10 710 | 0 (elektřina) |
+| qwen3:14b lokálně | 2 | ❌ nesplněno | 3/5 | 11 min 19 s | 18 | 15 (4) | 111 913 / 15 827 | 0 |
+| qwen3:14b lokálně | 3 | ✅ OK | 2/2 | 16 min 34 s | 12 | 32 (2) | 105 332 / 21 401 | 0 |
+
+Chyby nástrojů u Haiku ve scénáři 3 jsou ty dvě vložené poruchy katalogu a jedno zablokované
+opakované volání. Zbylé chyby jsou dotazy na ještě neexistující objednávku nebo odmítnuté řádky,
+na které agent reagoval.
+
+**Co z toho plyne:**
+- **Haiku** splnil všechny scénáře. Návrh má vždy 21 řádků u 4 dodavatelů (11 852–12 212 Kč),
+  svátky jsou odečtené, souhrn cituje dokumenty. Běh trvá kolem 1,5 minuty a stojí asi 1 Kč.
+- **qwen3:14b** zvládá jednotlivé kroky: plánování, delegaci na sub-agenty, druhý MCP server
+  (svátky uložil správně ve všech třech bězích) i zotavení po chybě nástroje (scénář 3). Selhává
+  na delší práci s čísly: ve scénářích 1 a 2 sestavil jen **3 řádky** místo 21, vymýšlel si
+  množství (např. 80 kg hranolek při potřebě 2,7 kg) a necitoval zdroje. Ve scénáři 3 sestavil
+  19 řádků, ale s 6 varováními kontroly.
+- **Pravidla v kódu zafungovala u obou modelů.** Špatný návrh lokálního modelu nepoškodil nic:
+  `draft_order` vrátil 21 varování („Chybí řádek…“, „objednáno 80 kg, potřeba jen 2,71“),
+  návrh zůstal ve stavu `draft` a bez šéfkuchaře se nic neodeslalo. Sójovou náhradu s novým
+  alergenem nepoužil ani jeden model.
+- **Volba pro produkci:** cloudový model. Lokální model je 5–10× pomalejší (běh trvá 8–17 min,
+  což se do jednoho nedělního běhu vejde), data neopouštějí počítač a nic nestojí. Spolehlivost
+  14B modelu na této úloze ale nestačí. Pomohl by větší lokální model, nebo menší úkoly pro
+  sub-agenty (např. nákupčí po jednom dodavateli).
 
 ### Automatické testy (bez LLM)
 
 ```bash
-uv run pytest        # 13 testů: výpočet potřeby, pravidlo alergenů, 1 objednávka/týden,
+uv run pytest        # 18 testů: výpočet potřeby, pravidlo alergenů, 1 objednávka/týden,
                      # idempotence běhu i odeslání, retry po chybě, paměť šéfkuchaře,
-                     # vložená porucha, evaluace RAG (hit@3) a citace
+                     # vložená porucha, evaluace RAG (hit@3) a citace, zavírací dny
+                     # (odečet podle dnů v týdnu a dnů podávání), allowlist pro fetch, průběh běhu
 ```
 
 ## 9. Bonusy
@@ -304,8 +396,10 @@ uv run pytest        # 13 testů: výpočet potřeby, pravidlo alergenů, 1 obje
 | skills (`SKILL.md`) | [agent/skills/tydenni-objednavka/SKILL.md](agent/skills/tydenni-objednavka/SKILL.md) |
 | strukturovaný výstup (Pydantic) | vstup `draft_order` (`OrderLine`), výsledek běhu `RunReport` (`response_format`) |
 | databáze jako MCP server | jediný přístup k DB je přes MCP |
+| **druhý, už existující MCP server** | `mcp-server-fetch` přes stdio: státní svátky z OpenHolidays API, omezený allowlistem (viz [kapitola 5](#druhý-mcp-server-mcp-server-fetch-bonus)) |
 | webové rozhraní | FastAPI schvalovací stránka |
-| zobrazení průběhu (streaming) | `agent.astream`: plán, delegace, volání nástrojů a chyby průběžně v logu Jobu |
+| zobrazení průběhu (streaming) | `agent.astream` → log Jobu **a živě ve webu** (`/runs/<týden>`, události přes MCP `add_run_events` / `get_run_events`) |
+| **porovnání lokálního a cloudového modelu** | [scenarios/compare_models.py](scenarios/compare_models.py), výsledky v [kapitole 8](#porovnání-modelů-lokální-vs-cloud-bonus) |
 | automatické testy + evaluace RAG | [tests/test_rules.py](tests/test_rules.py) |
 
 ## 10. Bezpečnost
@@ -316,6 +410,7 @@ uv run pytest        # 13 testů: výpočet potřeby, pravidlo alergenů, 1 obje
 - Kontejnery běží jako neprivilegovaný uživatel (`runAsNonRoot`, `allowPrivilegeEscalation: false`).
 - Agent nemá nástroje pro schválení ani odeslání. Ty by nešly zavolat ani při prompt injection
   v dokumentu.
+- Jediný nástroj s přístupem na internet (`fetch`) kód pouští jen na API svátků (`FetchAllowlist`).
 - Omezení: MCP server v clusteru není autentizovaný (je dostupný jen uvnitř namespace přes
   `ClusterIP`). V produkci by nástroje `approve_order` a `send_order` potřebovaly autentizaci
   schvalovatele a NetworkPolicy.
@@ -328,6 +423,7 @@ agent/        weekly_run.py (CronJob vstup), agent.py (deep agent), model.py, sk
 web/          app.py (schválení šéfkuchařem), Dockerfile
 data/docs/    9 dokumentů pro RAG
 k8s/          cluster.yaml, manifesty, deploy.sh, scenario.sh
-scenarios/    4 testovací scénáře end-to-end
+scenarios/    4 testovací scénáře end-to-end, compare_models.py (porovnání modelů)
+local_llm/    Modelfile pro lokální model v Ollamě (kontext 32k)
 tests/        pytest bez LLM
 ```

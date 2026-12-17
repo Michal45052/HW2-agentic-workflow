@@ -1,0 +1,9 @@
+# Local model for the model comparison (bonus). Ollama's default context is 4096 tokens,
+# far too small for the agent (system prompt + tool schemas + tool results), and Ollama
+# truncates silently. This variant raises it to 32k (fits a 16 GB GPU with qwen3:14b Q4).
+#
+#   ollama pull qwen3:14b
+#   ollama create qwen3-14b-32k -f local_llm/Modelfile
+#   LLM_MODEL=local:qwen3-14b-32k
+FROM qwen3:14b
+PARAMETER num_ctx 32768
