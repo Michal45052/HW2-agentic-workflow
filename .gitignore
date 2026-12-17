@@ -1,0 +1,24 @@
+# Tajné údaje – NIKDY necommitovat
+.env
+*.secret.yaml
+k8s/secret.yaml
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Lokální data aplikace
+*.db
+*.sqlite
+chroma/
+history/
+logs/
+
+# Editor / OS
+.vscode/
+.DS_Store
+
+# Osobní poznámky
+POZNAMKY.md
