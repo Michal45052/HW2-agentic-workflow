@@ -1,0 +1,33 @@
+[project]
+name = "restaurant-weekly-order"
+version = "0.1.0"
+description = "HW2: weekly ingredient order for a restaurant - Deep Agent + own MCP server + RAG + k3d"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    # agent
+    "deepagents>=0.7.34",
+    "langchain[anthropic,openai]>=1.4.9",
+    "langchain-mcp-adapters>=0.3.0",
+    # langchain-mcp-adapters is built against the mcp 1.x client API (see
+    # 02_db/6_agent_deepagents). The server uses FastMCP from the same package.
+    "mcp>=1.29,<2",
+    # web (approval UI)
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+    # shared
+    "pydantic>=2.7",
+    "python-dotenv>=1.1.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

@@ -1,0 +1,10 @@
+# Nastavení BEZ tajných údajů. API klíč je v Secret "llm-api-key" (vytváří deploy.sh z .env).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  MCP_URL: http://mcp:8050/mcp
+  LLM_MODEL: anthropic:claude-haiku-5-5
+  AGENT_TIMEOUT_S: "900"
+  TZ: Europe/Prague

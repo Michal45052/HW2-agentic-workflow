@@ -1,0 +1,38 @@
+# Týdenní běh agenta: každou neděli ve 20:00 pražského času.
+# CronJob, protože práci spouští ČAS (ne uživatel ani událost) a práce skončí (minuty),
+# takže nemá smysl držet běžící pod celý týden.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: weekly-order
+spec:
+  schedule: "0 20 * * 0"
+  timeZone: Europe/Prague
+  concurrencyPolicy: Forbid          # nikdy dva běhy současně
+  startingDeadlineSeconds: 7200      # cluster byl ve 20:00 dole? spustit ještě do 22:00
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2                # exit 1 (výpadek MCP / LLM API) -> ještě 2 pokusy;
+                                     # opakovaný běh je bezpečný díky start_run (1 objednávka/týden)
+      activeDeadlineSeconds: 1800    # tvrdý strop celého běhu 30 min (agent má vlastní limit 15 min)
+      ttlSecondsAfterFinished: 604800
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: weekly-run
+              image: localhost/restaurant-agent:1.0
+              imagePullPolicy: IfNotPresent
+              envFrom:
+                - configMapRef:
+                    name: settings
+                - secretRef:
+                    name: llm-api-key
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {memory: 768Mi}
+              securityContext:
+                runAsNonRoot: true
+                allowPrivilegeEscalation: false

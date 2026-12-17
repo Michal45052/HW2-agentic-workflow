@@ -1,0 +1,20 @@
+# Lokální k3d cluster pro tento projekt (podle 05_langchain/50_practical/0_local_kubernetes):
+#   k3d cluster create --config k8s/cluster.yaml
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: hw2-restaurant            # kubectl context: k3d-hw2-restaurant
+servers: 1
+agents: 1
+image: docker.io/rancher/k3s:v1.36.4-k3s1
+ports:
+  - port: 8088:80                 # http://restaurant.localhost:8088 -> Traefik Ingress
+    nodeFilters:
+      - loadbalancer
+options:
+  k3d:
+    wait: true
+    timeout: "300s"
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: true

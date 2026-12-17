@@ -1,0 +1,72 @@
+# MCP server = jediný vlastník databáze.
+# Deployment s 1 replikou + strategie Recreate: SQLite na ReadWriteOnce disku smí mít jen
+# jednoho zapisovatele, a při aktualizaci se starý pod musí zastavit dřív, než nový disk připojí.
+# PVC: databáze (objednávky, schválení, paměť šéfkuchaře, evidence běhů) přežije restart
+# i smazání podu. Prázdnou databázi server při prvním startu naplní testovacími daty.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: restaurant-db
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: mcp}
+  template:
+    metadata:
+      labels: {app: mcp}
+    spec:
+      securityContext:
+        fsGroup: 10001                 # PVC zapisovatelné pro uživatele 10001
+      containers:
+        - name: mcp
+          image: localhost/restaurant-mcp-server:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8050
+          env:
+            - name: DB_PATH
+              value: /data/restaurant.db
+          volumeMounts:
+            - name: db
+              mountPath: /data
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8050}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8050}
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: db
+          persistentVolumeClaim:
+            claimName: restaurant-db
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp
+spec:
+  selector: {app: mcp}
+  ports:
+    - port: 8050
+      targetPort: 8050

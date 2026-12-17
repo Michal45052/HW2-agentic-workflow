@@ -1,0 +1,11 @@
+# kubectl apply -k k8s/
+# Secret "llm-api-key" tu NENÍ - vytváří ho deploy.sh z .env (viz secret.example.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: restaurant
+resources:
+  - namespace.yaml
+  - settings.yaml
+  - mcp.yaml
+  - web.yaml
+  - cronjob.yaml

@@ -22,3 +22,6 @@ logs/
 
 # Osobní poznámky
 POZNAMKY.md
+
+# Lokální databáze a logy
+var/

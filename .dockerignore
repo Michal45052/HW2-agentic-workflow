@@ -1,0 +1,10 @@
+.git
+.venv
+.env
+*.env
+var/
+**/__pycache__
+.pytest_cache
+k8s/
+tests/
+scenarios/
