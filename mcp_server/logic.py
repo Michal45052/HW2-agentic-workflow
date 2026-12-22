@@ -20,7 +20,7 @@ import unicodedata
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
-from mcp_server import db
+from mcp_server import db, rag
 
 
 class ToolFailure(Exception):
@@ -360,6 +360,14 @@ def draft_order(conn: sqlite3.Connection, week: str, lines: list[dict], summary:
         raise ToolFailure("Objednávka nemá žádné řádky.")
     if not summary or len(summary.strip()) < 20:
         raise ToolFailure("Chybí shrnutí (summary) se zdůvodněním návrhu a citacemi zdrojů.")
+    cited, _ = rag.check_citations(conn, summary)
+    _, problems = rag.check_citations(conn, "\n".join([summary, *(str(l.get("reason") or "") for l in lines)]))
+    if problems:
+        raise ToolFailure("Neplatné citace: " + "; ".join(problems) + ". Oprav je podle pole `citation` ze search_documents "
+                          "nebo je vynech, a ulož návrh znovu.")
+    if not cited:
+        raise ToolFailure("Ve shrnutí (summary) chybí citace dokumentu ve tvaru [zdroj: soubor.md › sekce]. "
+                          "Doplň ji podle pole `citation` ze search_documents a ulož návrh znovu.")
 
     forecast = {i["ingredient_id"]: i for i in forecast_needs(conn, week)["items"]}
     prepared, seen = [], set()

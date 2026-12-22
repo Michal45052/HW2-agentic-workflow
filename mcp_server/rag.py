@@ -54,6 +54,36 @@ def chunk_markdown(text: str) -> tuple[str, list[tuple[str, str]]]:
     return title, sections
 
 
+def _norm(text: str) -> str:
+    return " ".join(_strip(text).split()).rstrip(" .")
+
+
+def check_citations(conn: sqlite3.Connection, text: str) -> tuple[int, list[str]]:
+    """Check every "[zdroj: file.md › section]" in the text against the index.
+
+    Returns (number of valid citations, problems). It proves that the cited section
+    exists, not that it supports the claim. Case, diacritics and spacing are ignored;
+    one bracket may hold more citations separated by ";".
+    """
+    index: dict[str, list[str]] = {}
+    for r in conn.execute("SELECT source, section FROM doc_chunks ORDER BY id"):
+        index.setdefault(r["source"], []).append(r["section"])
+    valid, problems = 0, []
+    for bracket in re.findall(r"\[\s*zdroj\s*:\s*([^\]]+)\]", text, flags=re.IGNORECASE):
+        for ref in filter(None, (p.strip() for p in bracket.split(";"))):
+            source, _, section = (p.strip() for p in re.sub(r"^zdroj\s*:\s*", "", ref).replace(">", "›").partition("›"))
+            if source not in index:
+                problem = f"dokument '{source}' neexistuje (dokumenty: {', '.join(index)})"
+            elif _norm(section) not in {_norm(s) for s in index[source]}:
+                problem = f"{source} nemá sekci '{section}' (sekce: {' | '.join(index[source])})"
+            else:
+                valid += 1
+                continue
+            if problem not in problems:
+                problems.append(problem)
+    return valid, problems
+
+
 def build_index(conn: sqlite3.Connection, docs_dir: Path | None = None) -> int:
     """(Re)build the full-text index from data/docs/*.md. Idempotent."""
     docs_dir = Path(docs_dir or DOCS_DIR)

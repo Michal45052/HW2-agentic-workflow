@@ -88,6 +88,7 @@ flowchart LR
 | úprava množství podle oprav šéfkuchaře, trvanlivosti a poznámek v menu | výpočet potřeby: průměr porcí × podíl otevřených dnů podávání jídla × receptura × (1 + rezerva) − sklad (`forecast_needs`) |
 | přečtení odpovědi API svátků a jejich uložení (`set_closed_days`) | datum musí ležet v objednávaném týdnu; o kolik zavřený den sníží potřebu, spočítá kód z historie prodejů po dnech v týdnu; po schválení se zavírací dny nedají změnit |
 | počet balení a výběr dodavatele | ceny, množství a součty řádků (`draft_order` si je dopočítá z katalogu) |
+| co z dokumentů použije a cituje | citovaný dokument i sekce existují, shrnutí má aspoň jednu citaci (`draft_order`) |
 | hledání náhrady za vyprodanou surovinu | **pravidlo alergenů**: náhrada s novým alergenem je odmítnuta (`check_substitute` + `draft_order`) |
 | zdůvodnění a citace pro šéfkuchaře | existence a dostupnost katalogové položky, nepokrytá potřeba, minimální objednávka → varování |
 | reakce na chybu nástroje (zopakovat, opravit vstup, vzdát) | **1 objednávka za týden**: `UNIQUE(week)`, stavový automat `draft → approved → sent` |
@@ -166,7 +167,9 @@ a uloží do fulltextového indexu **SQLite FTS5**. Index ignoruje diakritiku a 
 BM25 (váhy: sekce > titul > text). České tvary slov („smetana“ / „smetanu“ / „smetany“) řeší
 prefixové dotazy (`smeta*`). Každý výsledek nese `citation` ve tvaru
 `[zdroj: podminky_mlekarna_vysocina.md › Dny závozu a uzávěrky]`. Prompt i skill vyžadují citovat
-každé tvrzení převzaté z dokumentu.
+každé tvrzení převzaté z dokumentu. **Citace kontroluje kód:** `draft_order` odmítne návrh, jehož shrnutí
+nemá žádnou citaci, nebo který cituje neexistující dokument či sekci, a agent ho musí opravit. Kód tím
+ověří, že zdroj existuje, ne že tvrzení ze zdroje opravdu vyplývá.
 
 *Proč fulltext a ne vektory:* krátké české texty plné přesných termínů (názvy dodavatelů,
 alergenů, „uzávěrka“), index ve stejném souboru jako data a v clusteru nemusí běžet žádný
@@ -240,7 +243,13 @@ uv run uvicorn web.app:app --port 8080    # terminál 2: web šéfkuchaře http:
 uv run python -m agent.weekly_run         # terminál 3: týdenní běh (to, co dělá CronJob)
 ```
 
-Průběh běhu agenta je vidět živě ve webu: <http://127.0.0.1:8080/runs/2026-W52> (odkaz je i v přehledu).
+Průběh běhu agenta je vidět živě ve webu: na stránce <http://127.0.0.1:8080> klikni na týden v tabulce
+*Běhy agenta* (adresa je `/runs/<týden>`, např. `/runs/2026-W52`).
+
+**Testovací menu platí jen na jeden týden**, a to na příští týden od data, kdy se databáze naplnila.
+Běh pro pozdější týden nenajde menu a skončí chybou. Data pak naplň znovu (smaže to objednávky
+i historii běhů): lokálně `uv run python -m mcp_server.seed`, v k3d
+`MSYS_NO_PATHCONV=1 kubectl -n restaurant exec deploy/mcp -- /app/.venv/bin/python -m mcp_server.seed`.
 
 Model se volí proměnnou `LLM_MODEL`: výchozí `anthropic:claude-haiku-5-5` (s ním jsou otestované
 všechny scénáře), silnější `anthropic:claude-sonnet-5-5` nebo `anthropic:claude-opus-5-5`, `openai:<model>`, `litellm:<alias>` pro AI gateway z lekce 7, nebo **lokální model** v Ollamě:
@@ -332,6 +341,8 @@ týden 2026-W52, takže scénář 1 navíc ověřuje svátky z druhého MCP serv
   `draft_order` řádek odmítl (surovina není v recepturách a není uvedená jako náhrada) a agent
   návrh opravil. Přesně proto rozhoduje o pravidlech kód, ne model.
 - Když chybí shrnutí, `draft_order` vrátí chybu a agent návrh uloží znovu se zdůvodněním.
+- Po přidání kontroly citací (23. 12. 2026, týden W53) prošly všechny scénáře znovu. Ve scénářích 2 a 3 agent
+  nejdřív citoval jako dokument nástroj `get_chef_feedback`, kód návrh odmítl a agent citaci opravil.
 - Až při práci na bonusech se ukázalo, že deepagents 0.7.53 už nástroj `write_todos` nepřidává
   automaticky. Agent se o plánování pokoušel, dostal chybu „not a valid tool“ a pokračoval bez plánu.
   Testy to nezachytily, protože jen o krok později agent návrh stejně uložil. Plánování je teď zapnuté
@@ -380,7 +391,7 @@ na které agent reagoval.
 ### Automatické testy (bez LLM)
 
 ```bash
-uv run pytest        # 18 testů: výpočet potřeby, pravidlo alergenů, 1 objednávka/týden,
+uv run pytest        # 24 testů: výpočet potřeby, pravidlo alergenů, 1 objednávka/týden,
                      # idempotence běhu i odeslání, retry po chybě, paměť šéfkuchaře,
                      # vložená porucha, evaluace RAG (hit@3) a citace, zavírací dny
                      # (odečet podle dnů v týdnu a dnů podávání), allowlist pro fetch, průběh běhu

@@ -128,7 +128,7 @@ def scenario_4() -> bool:
             if item["to_order"] > 0:
                 o = next(x for x in logic.search_catalog(conn, str(item["ingredient_id"]))["offers"] if x["available"])
                 lines.append({"catalog_id": o["catalog_id"], "packs": int(-(-item["to_order"] // o["pack_size"])), "reason": "pondělní objednávka"})
-        logic.draft_order(conn, WEEK, lines, "Návrh z běžného běhu agenta (připraveno scénářem 4).")
+        logic.draft_order(conn, WEEK, lines, "Návrh z běžného běhu agenta (připraveno scénářem 4) [zdroj: smernice_objednavani.md › Výpočet množství].")
         logic.approve_order(conn, WEEK, "Šéfkuchař Dvořák")
         logic.send_order(conn, WEEK)
         sent_before = conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0]

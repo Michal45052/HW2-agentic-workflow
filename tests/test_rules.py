@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 
 import pytest
@@ -227,6 +228,41 @@ def test_run_events_are_stored_and_paged(conn):
     page2 = logic.get_run_events(conn, WEEK, after_id=page1["events"][-1]["id"])
     assert page2["events"] == []
     assert logic.list_runs(conn)["runs"][0]["events"] == 2
+
+
+# --- citations and tool schemas ------------------------------------------------------
+
+
+@pytest.mark.parametrize("summary, error", [
+    ("Návrh objednávky na příští týden bez jediného zdroje.", "chybí citace"),
+    ("Návrh objednávky podle [zdroj: vymysleny.md › Cokoli].", "neexistuje"),
+    ("Návrh objednávky podle [zdroj: smernice_objednavani.md › Vymyšlená sekce].", "nemá sekci"),
+])
+def test_draft_order_rejects_missing_or_invented_citation(conn, summary, error):
+    with pytest.raises(logic.ToolFailure, match=error):
+        logic.draft_order(conn, WEEK, simple_lines(conn), summary)
+    assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+
+
+def test_invented_citation_in_a_line_is_rejected(conn):
+    lines = simple_lines(conn)
+    lines[0]["reason"] = "levnější [zdroj: vymysleny.md › Ceny]"
+    with pytest.raises(logic.ToolFailure, match="neexistuje"):
+        logic.draft_order(conn, WEEK, lines, SUMMARY)
+
+
+def test_every_citation_from_search_is_accepted(conn):
+    citations = [f"[zdroj: {r['source']} › {r['section']}]" for r in conn.execute("SELECT source, section FROM doc_chunks")]
+    assert rag.check_citations(conn, " ".join(citations)) == (len(citations), [])
+
+
+def test_every_tool_and_parameter_has_a_description():
+    from mcp_server.server import mcp
+
+    for tool in asyncio.run(mcp.list_tools()):
+        assert tool.description, tool.name
+        for name, schema in tool.inputSchema.get("properties", {}).items():
+            assert schema.get("description"), f"{tool.name}.{name}"
 
 
 # --- RAG evaluation -------------------------------------------------------------------------------------
