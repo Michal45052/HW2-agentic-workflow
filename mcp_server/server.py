@@ -209,6 +209,7 @@ def draft_order(
 
     Kód zkontroluje každý řádek (existence a dostupnost položky, pravidlo alergenů u náhrad),
     spočítá množství a ceny a vrátí varování (nepokrytá potřeba, minimální objednávka dodavatele).
+    Návrh, kterému chybí víc než pětina potřebných surovin, odmítne - pošli vždy všechny řádky najednou.
     Opakované volání návrh týdne přepíše - na týden existuje vždy jen jedna objednávka.
     Pokud je objednávka týdne už schválená nebo odeslaná, nástroj skončí chybou (pravidlo 1 objednávka/týden).
 

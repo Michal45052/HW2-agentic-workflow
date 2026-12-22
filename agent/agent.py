@@ -50,7 +50,7 @@ ALLOWED_FETCH_PREFIX = "https://openholidaysapi.org/PublicHolidays?"
 # Hard limits - the agent must not run forever (HW core requirement 7).
 MAX_MODEL_CALLS = 40          # orchestrator model calls per run
 MAX_TOOL_CALLS = 60           # orchestrator tool calls per run
-MAX_DRAFTS = 4                # draft_order calls per run (first try + fixes)
+MAX_DRAFTS = 6                # draft_order calls per run (first try + fixes)
 MAX_LOOKUPS = 8               # search_documents / check_substitute calls of the orchestrator
 SUBAGENT_MAX_MODEL_CALLS = 25
 # LangGraph super-steps: a safety net only. One model call passes ~7 middleware
@@ -82,6 +82,31 @@ class RepeatedCallGuard(AgentMiddleware):
             content=(f"OPAKOVANÉ VOLÁNÍ: {call['name']} se stejnými argumenty už proběhlo "
                      f"{self.MAX_SAME_CALL}× a výsledek se nezmění. Nevolej ho znovu - použij výsledek, "
                      "který už máš, a pokračuj dalším krokem plánu (např. draft_order)."),
+            tool_call_id=call["id"], name=call["name"], status="error")
+
+    def wrap_tool_call(self, request, handler):
+        return self._blocked(request) or handler(request)
+
+    async def awrap_tool_call(self, request, handler):
+        return self._blocked(request) or await handler(request)
+
+
+class SkladnikFirst(AgentMiddleware):
+    """`nakupci` needs the list of ingredients that `skladnik` produces. A model that starts
+    both at once sends the buyer off with no list, so code makes the second one wait."""
+
+    def _blocked(self, request) -> ToolMessage | None:
+        call = request.tool_call
+        if call["name"] != "task" or (call.get("args") or {}).get("subagent_type") != "nakupci":
+            return None
+        messages = request.state["messages"]
+        skladnik_calls = {c["id"] for m in messages for c in getattr(m, "tool_calls", None) or []
+                          if c["name"] == "task" and c["args"].get("subagent_type") == "skladnik"}
+        if any(isinstance(m, ToolMessage) and m.tool_call_id in skladnik_calls and m.status != "error" for m in messages):
+            return None
+        return ToolMessage(
+            content=("POŘADÍ: `nakupci` potřebuje seznam surovin a množství od `skladnik`. Počkej na jeho odpověď "
+                     "a pak zavolej `nakupci` znovu i s celým seznamem."),
             tool_call_id=call["id"], name=call["name"], status="error")
 
     def wrap_tool_call(self, request, handler):
@@ -145,6 +170,7 @@ a nejdřív si naplánuj práci nástrojem write_todos.
 Rozdělení práce:
 - `skladnik` (sub-agent) zjistí, kolik čeho je potřeba (výpočet dělá nástroj forecast_needs).
 - `nakupci` (sub-agent) najde v katalogu nabídky (catalog_id, balení, cena) a náhrady za nedostupné suroviny.
+- Nejdřív zavolej jen `skladnik`. Až odpoví, předej jeho CELÝ seznam surovin a množství sub-agentovi `nakupci`.
 - Ty ověříš pravidla v dokumentech (search_documents), sestavíš řádky a uložíš návrh nástrojem draft_order.
 
 Pravidla:
@@ -153,6 +179,7 @@ Pravidla:
 - Každé tvrzení převzaté z dokumentu cituj ve tvaru [zdroj: soubor.md › sekce].
 - Když nástroj vrátí chybu: přečti si ji. Dočasnou chybu (nedostupná služba) zkus znovu nejvýš 2×. \
 Chybu ve vstupu oprav. Chybu z pravidla (PRAVIDLO ...) respektuj a uveď ji v open_issues.
+- draft_order volej vždy se VŠEMI řádky a se summary najednou, nikdy ne na zkoušku - každé volání přepíše celý návrh.
 - Když draft_order vrátí varování, oprav návrh a ulož ho znovu, nebo varování vysvětli v summary.
 - Pokud nástroj řekne, že objednávka týdne už je schválená nebo odeslaná, nic dalšího nedělej a skonči.
 
@@ -232,6 +259,7 @@ def build_agent(mcp_tools: list, model=None):
         middleware=[
             # write_todos: deepagents 0.7.5x no longer adds the planning tool by default
             TodoListMiddleware(),
+            SkladnikFirst(),
             ModelCallLimitMiddleware(run_limit=MAX_MODEL_CALLS, exit_behavior="end"),
             ToolCallLimitMiddleware(run_limit=MAX_TOOL_CALLS, exit_behavior="continue"),
             ToolCallLimitMiddleware(tool_name="draft_order", run_limit=MAX_DRAFTS, exit_behavior="continue"),

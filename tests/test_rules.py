@@ -99,7 +99,7 @@ def test_draft_order_computes_prices_and_warns_about_gaps(conn):
     assert order["total_czk"] == pytest.approx(sum(l["line_total_czk"] for l in order["lines"]))
     assert not any(w.startswith("Chybí řádek") for w in order["warnings"])
 
-    partial = logic.draft_order(conn, WEEK, lines[:3], SUMMARY)  # same week -> overwrites the draft
+    partial = logic.draft_order(conn, WEEK, lines[:-3], SUMMARY)  # same week -> overwrites the draft
     assert any(w.startswith("Chybí řádek") for w in partial["warnings"])
     assert conn.execute("SELECT COUNT(*) FROM orders WHERE week = ?", (WEEK,)).fetchone()[0] == 1
 
@@ -228,6 +228,32 @@ def test_run_events_are_stored_and_paged(conn):
     page2 = logic.get_run_events(conn, WEEK, after_id=page1["events"][-1]["id"])
     assert page2["events"] == []
     assert logic.list_runs(conn)["runs"][0]["events"] == 2
+
+
+def test_incomplete_draft_is_rejected_and_not_saved(conn):
+    with pytest.raises(logic.ToolFailure, match="NEÚPLNÝ NÁVRH"):
+        logic.draft_order(conn, WEEK, simple_lines(conn)[:1], SUMMARY)
+    assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+
+
+def test_buyer_waits_for_the_stock_keeper():
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from agent.agent import SkladnikFirst
+
+    def task(who, call_id):
+        return {"name": "task", "args": {"subagent_type": who, "description": "x"}, "id": call_id}
+
+    def blocked(messages, call):
+        return SkladnikFirst()._blocked(SimpleNamespace(tool_call=call, state={"messages": messages})) is not None
+
+    both = AIMessage(content="", tool_calls=[task("skladnik", "1"), task("nakupci", "2")])
+    assert not blocked([both], task("skladnik", "1"))
+    assert blocked([both], task("nakupci", "2"))
+    assert blocked([both, ToolMessage("chyba", tool_call_id="1", status="error")], task("nakupci", "3"))
+    assert not blocked([both, ToolMessage("seznam", tool_call_id="1")], task("nakupci", "3"))
 
 
 # --- citations and tool schemas ------------------------------------------------------

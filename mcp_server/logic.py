@@ -346,6 +346,10 @@ def list_orders(conn: sqlite3.Connection) -> dict:
         "FROM orders o ORDER BY o.week DESC"))}
 
 
+# A draft may leave out a few ingredients (nobody sells them), not a large part of the week.
+MAX_MISSING_SHARE = 0.2
+
+
 def draft_order(conn: sqlite3.Connection, week: str, lines: list[dict], summary: str) -> dict:
     """Validate the proposed lines and save them as THE draft order of the week."""
     _require_menu(conn, week)
@@ -359,7 +363,8 @@ def draft_order(conn: sqlite3.Connection, week: str, lines: list[dict], summary:
     if not lines:
         raise ToolFailure("Objednávka nemá žádné řádky.")
     if not summary or len(summary.strip()) < 20:
-        raise ToolFailure("Chybí shrnutí (summary) se zdůvodněním návrhu a citacemi zdrojů.")
+        raise ToolFailure("Chybí shrnutí (summary) se zdůvodněním návrhu a citacemi zdrojů. "
+                          "Zavolej draft_order znovu se VŠEMI řádky a s vyplněným summary.")
     cited, _ = rag.check_citations(conn, summary)
     _, problems = rag.check_citations(conn, "\n".join([summary, *(str(l.get("reason") or "") for l in lines)]))
     if problems:
@@ -411,12 +416,18 @@ def draft_order(conn: sqlite3.Connection, week: str, lines: list[dict], summary:
             "substitute_for_id": sub_id, "reason": str(line.get("reason", ""))[:500],
         })
 
+    covered = {p["ingredient_id"] for p in prepared} | {p["substitute_for_id"] for p in prepared if p["substitute_for_id"]}
+    needed = [f for f in forecast.values() if f["to_order"] > 0]
+    missing = [f for f in needed if f["ingredient_id"] not in covered]
+    if len(missing) > MAX_MISSING_SHARE * len(needed):
+        raise ToolFailure(
+            f"NEÚPLNÝ NÁVRH: chybí {len(missing)} z {len(needed)} potřebných surovin, návrh se neuložil. Pošli všechny řádky "
+            "v jednom volání. Chybí: " + "; ".join(f"{f['name']} ({f['to_order']} {f['unit']})" for f in missing) + ".")
+
     # Warnings: the order is saved, but the agent (and the chef) should see these.
     warnings = []
-    covered = {p["ingredient_id"] for p in prepared} | {p["substitute_for_id"] for p in prepared if p["substitute_for_id"]}
-    for ing_id, f in forecast.items():
-        if f["to_order"] > 0 and ing_id not in covered:
-            warnings.append(f"Chybí řádek pro '{f['name']}' (potřeba doobjednat {f['to_order']} {f['unit']}).")
+    for f in missing:
+        warnings.append(f"Chybí řádek pro '{f['name']}' (potřeba doobjednat {f['to_order']} {f['unit']}).")
     for p in prepared:
         f = forecast.get(p["substitute_for_id"] or p["ingredient_id"])
         if f and f["to_order"] > 0 and p["quantity"] > 2 * f["to_order"] + 5:

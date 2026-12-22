@@ -88,13 +88,15 @@ flowchart LR
 | úprava množství podle oprav šéfkuchaře, trvanlivosti a poznámek v menu | výpočet potřeby: průměr porcí × podíl otevřených dnů podávání jídla × receptura × (1 + rezerva) − sklad (`forecast_needs`) |
 | přečtení odpovědi API svátků a jejich uložení (`set_closed_days`) | datum musí ležet v objednávaném týdnu; o kolik zavřený den sníží potřebu, spočítá kód z historie prodejů po dnech v týdnu; po schválení se zavírací dny nedají změnit |
 | počet balení a výběr dodavatele | ceny, množství a součty řádků (`draft_order` si je dopočítá z katalogu) |
+| jak úkoly pro sub-agenty zadá | pořadí: `nakupci` smí začít, až `skladnik` dodá seznam surovin (`SkladnikFirst`) |
+| které suroviny objednat | úplnost: návrh, kterému chybí víc než pětina potřebných surovin, se neuloží (`draft_order`) |
 | co z dokumentů použije a cituje | citovaný dokument i sekce existují, shrnutí má aspoň jednu citaci (`draft_order`) |
 | hledání náhrady za vyprodanou surovinu | **pravidlo alergenů**: náhrada s novým alergenem je odmítnuta (`check_substitute` + `draft_order`) |
 | zdůvodnění a citace pro šéfkuchaře | existence a dostupnost katalogové položky, nepokrytá potřeba, minimální objednávka → varování |
 | reakce na chybu nástroje (zopakovat, opravit vstup, vzdát) | **1 objednávka za týden**: `UNIQUE(week)`, stavový automat `draft → approved → sent` |
 | | agent **nemá** nástroje `approve_order` ani `send_order`, schvaluje a odesílá jen člověk ve webu |
 | | opakovaný nebo zopakovaný běh nic nepokazí (`start_run`), opakované odeslání nic neodešle (`outbox UNIQUE`) |
-| | limity: 40 volání modelu, 60 volání nástrojů, 4× `draft_order`, 8× `search_documents` a `check_substitute`, 25 volání na sub-agenta, 15 min na běh |
+| | limity: 40 volání modelu, 60 volání nástrojů, 6× `draft_order`, 8× `search_documents` a `check_substitute`, 25 volání na sub-agenta, 15 min na běh |
 | | ochrana proti zacyklení: stejný nástroj se stejnými argumenty proběhne nejvýš 2×, další kopie dostane chybu „pokračuj dalším krokem“ (`RepeatedCallGuard`) |
 | | `fetch` umí číst libovolnou URL, kód ho ale pustí **jen na API svátků** (`FetchAllowlist`), nejvýš 2× za běh |
 
@@ -343,6 +345,10 @@ týden 2026-W52, takže scénář 1 navíc ověřuje svátky z druhého MCP serv
 - Když chybí shrnutí, `draft_order` vrátí chybu a agent návrh uloží znovu se zdůvodněním.
 - Po přidání kontroly citací (23. 12. 2026, týden W53) prošly všechny scénáře znovu. Ve scénářích 2 a 3 agent
   nejdřív citoval jako dokument nástroj `get_chef_feedback`, kód návrh odmítl a agent citaci opravil.
+- Jeden pozdější běh scénáře 2 selhal: agent poslal `nakupci` současně se `skladnik`, takže nákupčí neměl seznam
+  surovin, a nakonec uložil návrh s jediným řádkem, který se tvářil jako hotový. Proto kód nově hlídá pořadí
+  sub-agentů i úplnost návrhu. Po opravě prošlo všech 7 běhů (scénář 2 třikrát, ostatní jednou), návrhy
+  scénářů 1–3 měly vždy 27 řádků.
 - Až při práci na bonusech se ukázalo, že deepagents 0.7.53 už nástroj `write_todos` nepřidává
   automaticky. Agent se o plánování pokoušel, dostal chybu „not a valid tool“ a pokračoval bez plánu.
   Testy to nezachytily, protože jen o krok později agent návrh stejně uložil. Plánování je teď zapnuté
@@ -391,7 +397,7 @@ na které agent reagoval.
 ### Automatické testy (bez LLM)
 
 ```bash
-uv run pytest        # 24 testů: výpočet potřeby, pravidlo alergenů, 1 objednávka/týden,
+uv run pytest        # 26 testů: výpočet potřeby, pravidlo alergenů, 1 objednávka/týden,
                      # idempotence běhu i odeslání, retry po chybě, paměť šéfkuchaře,
                      # vložená porucha, evaluace RAG (hit@3) a citace, zavírací dny
                      # (odečet podle dnů v týdnu a dnů podávání), allowlist pro fetch, průběh běhu

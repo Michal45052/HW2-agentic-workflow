@@ -7,7 +7,7 @@ description: Postup přípravy týdenní objednávky surovin pro Bistro U Lípy 
 
 ## 1. Plán (write_todos)
 1. Zjistit svátky v týdnu a potřebu: sub-agent `skladnik` (předej mu týden a URL svátků ze zadání).
-2. Vybrat nabídky a náhrady: sub-agent `nakupci`.
+2. Až `skladnik` odpoví, vybrat nabídky a náhrady: sub-agent `nakupci` (předej mu celý seznam surovin a množství).
 3. Ověřit pravidla v dokumentech (minimální objednávky, závozy) a sestavit řádky.
 4. Uložit návrh `draft_order`, projít varování a případně opravit.
 
