@@ -5,7 +5,7 @@ kind: Simple
 metadata:
   name: hw2-restaurant            # kubectl context: k3d-hw2-restaurant
 servers: 1
-agents: 1
+agents: 0                       # jeden uzel: po restartu Dockeru si dva uzly mohou prohodit IP a kubectl exec pak selže
 image: docker.io/rancher/k3s:v1.36.4-k3s1
 ports:
   - port: 8088:80                 # http://restaurant.localhost:8088 -> Traefik Ingress

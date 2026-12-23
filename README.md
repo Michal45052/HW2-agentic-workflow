@@ -287,14 +287,24 @@ aby Git Bash nepřepisoval cesty `/app/...` v `kubectl exec`.
 
 ### Ověřeno v k3d (Windows 11, Docker Desktop + WSL2, k3d 5.9, k3s 1.36)
 
+Aktuální verze, čistý cluster založený podle tohoto návodu, 23. 12. 2026, objednávka na týden 2026-W53:
+
 | Test | Výsledek |
 |:--|:--|
-| `deploy.sh`: cluster, 3 image, Secret z `.env`, `apply -k` | OK, pody `mcp` a `web` Running, web přes Ingress vrací HTTP 200 |
-| scénář 1: Job z CronJobu → agent v podu → návrh | OK, 27 řádků, 38 361 Kč, Job `Complete` |
+| `deploy.sh` od nuly: cluster, 3 image, Secret z `.env`, `apply -k` | OK, asi 1 minuta (základní image už byly stažené), pody `mcp` a `web` běží, web přes Ingress vrací HTTP 200 |
+| restart celého clusteru (`k3d cluster stop` / `start`) | OK, data i web fungují dál |
+| scénář 1: Job z CronJobu → agent v podu → návrh | OK, 27 řádků, 27 235 Kč, bez varování, 1. 1. odečten jako zavřený den |
+| scénář 2: vyprodaná smetana | OK, 26 řádků, 26 927 Kč, smetana ke šlehání místo smetany na vaření, 1 varování pro šéfkuchaře. Kód předtím odmítl 5 chybných návrhů, z toho 2 neúplné; uložil se až šestý, poslední povolený |
+| scénář 3: katalog 2× selže | OK, agent se zotavil, 27 řádků |
+| scénář 3b: MCP server dole (`replicas=0`) | OK, 1. pokus exit 1 (`Error`), po obnovení MCP Kubernetes Job zopakoval → `Completed`, 27 řádků |
 | schválení šéfkuchařem přes web (Ingress) | OK, objednávka odeslána 4 dodavatelům |
-| `restart`: smazání podu MCP serveru | OK, nový pod vidí stejná data (objednávka zůstala `odesláno`) |
-| scénář 4: nový běh ve stejném týdnu | OK, `STOP: … jen jedna objednávka za týden`, Job `Complete` za 5 s |
-| scénář 3b: MCP server dole (`replicas=0`) | OK, 1. pokus exit 1 (`Error`), po obnovení MCP Kubernetes Job zopakoval → `Completed` |
+| `restart`: smazání podu MCP serveru | OK, nový pod vidí stejná data (objednávka zůstala odeslaná) |
+| scénář 4: nový běh ve stejném týdnu | OK, `STOP: … jen jedna objednávka za týden`, nic neodesláno podruhé |
+
+Dřívější verze, 17. 12. 2026:
+
+| Test | Výsledek |
+|:--|:--|
 | bonusy (17. 12. 2026, týden W52): druhý MCP server `fetch` jako podproces v podu agenta | OK, svátky 24.–26. 12. načteny z OpenHolidays, uloženy jako zavírací dny, návrh 21 řádků za 11 852 Kč (losos neobjednán) |
 | bonusy: průběh běhu ve webu přes Ingress (`/runs/2026-W52`) | OK, 51 událostí (plán, delegace, nástroje), stav `done` |
 | aktualizace s existující DB na PVC | OK, migrace doplnila sloupec `menu.days`, data zůstala |
@@ -303,11 +313,15 @@ Chyba nalezená při nasazení: Kubernetes do podů vkládá proměnné služeb 
 za Service `mcp`) a ty přepsaly konfiguraci MCP serveru. Pody proto mají `enableServiceLinks: false`
 a port je v manifestu nastavený výslovně.
 
+Druhá chyba: s dvěma uzly si kontejnery clusteru po restartu Dockeru mohly prohodit IP adresy. Certifikát
+kubeletu pak neseděl a `kubectl exec` (a s ním `scenario.sh`) přestal fungovat. Cluster má proto jeden uzel (`agents: 0`).
+
 ## 8. Testovací scénáře
 
 Lokálně: `uv run python -m scenarios.run_scenario <n>` (běží MCP server). V clusteru:
-`./k8s/scenario.sh <n>`. Každý scénář si připraví data a na konci **automaticky ověří**
-výsledek v databázi (PASS/FAIL).
+`./k8s/scenario.sh <n>`. Lokálně si každý scénář připraví data a na konci **automaticky ověří**
+výsledek v databázi (PASS/FAIL). Skript pro cluster připraví data, spustí Job a vypíše jeho log a stav,
+výsledek je vidět ve webu. Scénář 4 v clusteru předpokládá, že jsi návrh ze scénáře 1 ve webu schválil.
 
 | # | Scénář | Data | Očekávané chování |
 |:--|:--|:--|:--|
